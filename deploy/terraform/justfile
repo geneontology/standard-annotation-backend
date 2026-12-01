@@ -1,0 +1,23 @@
+# Run Terraform for SABE's dev environment. If you use multiple AWS profiles, set
+# AWS_PROFILE first, for example: `export AWS_PROFILE=bbop`.
+
+# Download the provider and connect to the state bucket.
+init:
+    terraform -chdir=dev init
+
+# Check formatting and that the configuration is valid.
+check:
+    terraform -chdir=dev fmt -check
+    terraform -chdir=dev validate
+
+# Show what would change, and save that plan for `apply`.
+plan:
+    terraform -chdir=dev plan -out=dev.tfplan
+
+# Apply exactly the plan saved by `plan`.
+apply:
+    terraform -chdir=dev apply dev.tfplan
+
+# Show the values the configuration outputs.
+output:
+    terraform -chdir=dev output

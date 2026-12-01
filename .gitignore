@@ -128,3 +128,8 @@ cython_debug/
 # IDE files
 .idea/
 .vscode/
+
+# Terraform files
+deploy/terraform/**/.terraform/
+deploy/terraform/**/*.tfplan
+deploy/terraform/**/terraform.tfvars
