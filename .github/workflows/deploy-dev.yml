@@ -1,6 +1,6 @@
 # Deploy each commit on main that passes CI to SABE's dev environment on AWS. The
 # workflow builds the commit's image and pushes it to Docker Hub, runs the migrate task
-# with it, and then moves the scheduler, worker, and web services to it. It never
+# with it, and then moves the worker, scheduler, and web services to it. It never
 # deploys a commit older than the one already running. A pull request labeled
 # `deploy: stop-first` makes the deploy stop those services before migrating and start
 # them afterwards, for a migration that the running code cannot work with.
@@ -188,7 +188,9 @@ jobs:
           WORKER: ${{ steps.revisions.outputs.worker }}
           WEB: ${{ steps.revisions.outputs.web }}
         run: |
-          for service in scheduler worker web; do
+          # The worker goes first, so by the time the new scheduler and web send jobs,
+          # only workers running the new code are there to take them.
+          for service in worker scheduler web; do
             variable=${service^^}
             revision=${!variable}
             count=()
