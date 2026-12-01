@@ -195,18 +195,33 @@ jobs:
             if [ "$STOP_FIRST" = true ]; then
               count=(--desired-count 1)
             fi
-            aws ecs update-service --cluster "$CLUSTER" --service "$service" \
-              --task-definition "$revision" "${count[@]}" > /dev/null
-            echo "Waiting for $service to run $revision"
-            aws ecs wait services-stable --cluster "$CLUSTER" --services "$service"
-            # A failed deployment that ECS rolled back is also stable, so check that
-            # the service settled on the new revision.
-            read -r running state < <(aws ecs describe-services --cluster "$CLUSTER" \
-              --services "$service" \
-              --query "services[0].deployments[?status=='PRIMARY'] | [0].[taskDefinition, rolloutState]" \
-              --output text)
-            if [ "$running" != "$revision" ] || [ "$state" != COMPLETED ]; then
-              echo "::error::$service did not move to $revision (running $running, $state)"
-              exit 1
-            fi
+            deployment=$(aws ecs update-service --cluster "$CLUSTER" --service "$service" \
+              --task-definition "$revision" "${count[@]}" \
+              --query "service.deployments[?status=='PRIMARY'] | [0].id" --output text)
+            echo "Waiting for $service to run $revision (deployment $deployment)"
+            # Follow the deployment the update created until ECS finishes it. ECS marks
+            # it COMPLETED only after the new task has stayed healthy for a while, and
+            # FAILED when its circuit breaker gives up, after which a rollback replaces
+            # it as the PRIMARY deployment. A read just after the update may not list
+            # the deployment yet, so its absence alone is not a failure.
+            deadline=$((SECONDS + 900))
+            while true; do
+              read -r status state < <(aws ecs describe-services --cluster "$CLUSTER" \
+                --services "$service" \
+                --query "services[0].deployments[?id=='$deployment'] | [0].[status, rolloutState]" \
+                --output text)
+              if [ "$status" = PRIMARY ] && [ "$state" = COMPLETED ]; then
+                echo "$service runs $revision"
+                break
+              fi
+              if [ "$state" = FAILED ] || { [ "$status" != PRIMARY ] && [ "$status" != None ]; }; then
+                echo "::error::$service did not move to $revision (deployment $deployment: $status, $state)"
+                exit 1
+              fi
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "::error::$service did not finish moving to $revision within 15 minutes"
+                exit 1
+              fi
+              sleep 15
+            done
           done
