@@ -198,15 +198,27 @@ jobs:
             aws ecs update-service --cluster "$CLUSTER" --service "$service" \
               --task-definition "$revision" "${count[@]}" > /dev/null
             echo "Waiting for $service to run $revision"
-            aws ecs wait services-stable --cluster "$CLUSTER" --services "$service"
-            # A failed deployment that ECS rolled back is also stable, so check that
-            # the service settled on the new revision.
-            read -r running state < <(aws ecs describe-services --cluster "$CLUSTER" \
-              --services "$service" \
-              --query "services[0].deployments[?status=='PRIMARY'] | [0].[taskDefinition, rolloutState]" \
-              --output text)
-            if [ "$running" != "$revision" ] || [ "$state" != COMPLETED ]; then
-              echo "::error::$service did not move to $revision (running $running, $state)"
-              exit 1
-            fi
+            # Wait for ECS to finish the deployment. ECS marks it COMPLETED only after
+            # the new task has stayed healthy for a while, and FAILED when its circuit
+            # breaker gives up, after which a rollback to the old revision takes over.
+            deadline=$((SECONDS + 900))
+            while true; do
+              read -r running state < <(aws ecs describe-services --cluster "$CLUSTER" \
+                --services "$service" \
+                --query "services[0].deployments[?status=='PRIMARY'] | [0].[taskDefinition, rolloutState]" \
+                --output text)
+              if [ "$running" = "$revision" ] && [ "$state" = COMPLETED ]; then
+                echo "$service runs $revision"
+                break
+              fi
+              if [ "$running" != "$revision" ] || [ "$state" = FAILED ]; then
+                echo "::error::$service did not move to $revision (running $running, $state)"
+                exit 1
+              fi
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "::error::$service did not finish moving to $revision within 15 minutes"
+                exit 1
+              fi
+              sleep 15
+            done
           done
