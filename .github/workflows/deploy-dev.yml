@@ -1,0 +1,212 @@
+# Deploy each commit on main that passes CI to SABE's dev environment on AWS. The
+# workflow builds the commit's image and pushes it to Docker Hub, runs the migrate task
+# with it, and then moves the scheduler, worker, and web services to it. It never
+# deploys a commit older than the one already running. A pull request labeled
+# `deploy: stop-first` makes the deploy stop those services before migrating and start
+# them afterwards, for a migration that the running code cannot work with.
+name: Deploy dev
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time. A deploy that starts while another runs waits for it instead
+# of cancelling it.
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AWS_REGION: us-east-1
+  CLUSTER: sabe-dev
+  DEPLOY_ROLE: arn:aws:iam::162763300381:role/sabe-github-deploy
+  IMAGE_REPOSITORY: geneontology/standard-annotation-backend
+  # The container label that records which commit a task definition revision runs.
+  REVISION_LABEL: org.opencontainers.image.revision
+  COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  plan:
+    # Run for a push to main that passed CI, or by hand from main.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      || (github.event.workflow_run.conclusion == 'success'
+          && github.event.workflow_run.event == 'push'
+          && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+    outputs:
+      deploy: ${{ steps.plan.outputs.deploy }}
+      stop_first: ${{ steps.plan.outputs.stop_first }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Decide whether and how to deploy
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          running=$(aws ecs describe-services --cluster "$CLUSTER" --services web \
+            --query 'services[0].taskDefinition' --output text)
+          deployed=$(aws ecs describe-task-definition --task-definition "$running" \
+            --query "taskDefinition.containerDefinitions[0].dockerLabels.\"$REVISION_LABEL\"" \
+            --output text)
+          if [ "$deployed" = None ]; then
+            echo "No deployed commit is recorded; deploying $COMMIT"
+            commits=$COMMIT
+          elif git merge-base --is-ancestor "$deployed" "$COMMIT"; then
+            echo "Deployed: $deployed; deploying: $COMMIT"
+            commits=$(git rev-list --first-parent "$deployed..$COMMIT")
+          else
+            echo "::notice::Not deploying $COMMIT: it does not include the deployed commit $deployed"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          stop_first=false
+          for commit in $commits; do
+            labeled=$(gh api "repos/$GITHUB_REPOSITORY/commits/$commit/pulls" \
+              --jq 'any(.[].labels[].name; . == "deploy: stop-first")')
+            if [ "$labeled" = true ]; then
+              echo "$commit comes from a pull request labeled 'deploy: stop-first'"
+              stop_first=true
+            fi
+          done
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+          echo "stop_first=$stop_first" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: plan
+    if: needs.plan.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      STOP_FIRST: ${{ needs.plan.outputs.stop_first }}
+    steps:
+      # The package version comes from Git history and tags (hatch-vcs), so the
+      # build needs the full history rather than the default shallow checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build and push the image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE_REPOSITORY }}:${{ env.COMMIT }}
+          cache-from: type=gha
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Register task definition revisions with the new image
+        id: revisions
+        env:
+          IMAGE: ${{ env.IMAGE_REPOSITORY }}@${{ steps.image.outputs.digest }}
+        run: |
+          for family in migrate scheduler worker web; do
+            aws ecs describe-task-definition --task-definition "sabe-dev-$family" \
+              --query taskDefinition \
+              | jq --arg image "$IMAGE" --arg label "$REVISION_LABEL" --arg commit "$COMMIT" '
+                  .containerDefinitions[0].image = $image
+                  | .containerDefinitions[0].dockerLabels[$label] = $commit
+                  | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                        .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)' \
+              > "$RUNNER_TEMP/$family.json"
+            arn=$(aws ecs register-task-definition \
+              --cli-input-json "file://$RUNNER_TEMP/$family.json" \
+              --tags key=Project,value=sabe key=Environment,value=dev \
+              --query taskDefinition.taskDefinitionArn --output text)
+            echo "Registered $arn"
+            echo "$family=$arn" >> "$GITHUB_OUTPUT"
+          done
+      - name: Stop the services
+        if: env.STOP_FIRST == 'true'
+        run: |
+          for service in web worker scheduler; do
+            aws ecs update-service --cluster "$CLUSTER" --service "$service" \
+              --desired-count 0 > /dev/null
+          done
+          aws ecs wait services-stable --cluster "$CLUSTER" --services web worker scheduler
+      - name: Run the migrate task
+        env:
+          MIGRATE: ${{ steps.revisions.outputs.migrate }}
+        run: |
+          # The deploy role cannot read the network, so the migrate task takes the
+          # worker's subnets and security group.
+          network=$(aws ecs describe-services --cluster "$CLUSTER" --services worker \
+            --query 'services[0].networkConfiguration' --output json)
+          task=$(aws ecs run-task --cluster "$CLUSTER" --task-definition "$MIGRATE" \
+            --launch-type FARGATE --network-configuration "$network" \
+            --query 'tasks[0].taskArn' --output text)
+          echo "Started $task"
+          aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$task"
+          aws logs get-log-events --log-group-name /sabe/dev/migrate \
+            --log-stream-name "migrate/migrate/${task##*/}" --start-from-head \
+            --query 'events[].message' --output json | jq -r '.[]' \
+            || echo "::warning::The migrate task's log could not be read"
+          read -r exit_code reason < <(aws ecs describe-tasks --cluster "$CLUSTER" \
+            --tasks "$task" --query 'tasks[0].[containers[0].exitCode, stoppedReason]' \
+            --output text)
+          if [ "$exit_code" != 0 ]; then
+            echo "::error::The migrate task failed (exit code $exit_code: $reason)"
+            exit 1
+          fi
+      - name: Update the services
+        env:
+          SCHEDULER: ${{ steps.revisions.outputs.scheduler }}
+          WORKER: ${{ steps.revisions.outputs.worker }}
+          WEB: ${{ steps.revisions.outputs.web }}
+        run: |
+          for service in scheduler worker web; do
+            variable=${service^^}
+            revision=${!variable}
+            count=()
+            if [ "$STOP_FIRST" = true ]; then
+              count=(--desired-count 1)
+            fi
+            aws ecs update-service --cluster "$CLUSTER" --service "$service" \
+              --task-definition "$revision" "${count[@]}" > /dev/null
+            echo "Waiting for $service to run $revision"
+            aws ecs wait services-stable --cluster "$CLUSTER" --services "$service"
+            # A failed deployment that ECS rolled back is also stable, so check that
+            # the service settled on the new revision.
+            read -r running state < <(aws ecs describe-services --cluster "$CLUSTER" \
+              --services "$service" \
+              --query "services[0].deployments[?status=='PRIMARY'] | [0].[taskDefinition, rolloutState]" \
+              --output text)
+            if [ "$running" != "$revision" ] || [ "$state" != COMPLETED ]; then
+              echo "::error::$service did not move to $revision (running $running, $state)"
+              exit 1
+            fi
+          done
