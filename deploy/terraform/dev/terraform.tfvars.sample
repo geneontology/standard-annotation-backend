@@ -1,0 +1,9 @@
+# Copy this file to `terraform.tfvars` and fill in the values. Terraform reads
+# `terraform.tfvars` automatically, and Git ignores it.
+
+# The SABE image for new task definition revisions, pinned by digest, as in
+# `geneontology/standard-annotation-backend@sha256:<digest>`.
+image = ""
+
+# Email addresses that receive SABE dev's alarms.
+alarm_emails = []
