@@ -47,14 +47,22 @@ message; Alembic builds the filename from it.
 
 ## Deployment status
 
-SABE is not deployed yet. The local Docker Compose environment is the only SABE
-environment, and it holds no data that must be preserved. Until that changes:
+SABE has one deployed environment, `dev`. Every commit on `main` that passes CI is
+deployed there automatically. `docs/deployment.md` describes it. `dev` holds no data
+that must be preserved. Its deploys are rolling, though. While a deploy runs, the
+previous release's web, worker, and scheduler share the database and Redis with the new
+release's migration and processes.
 
-- Prefer internal consistency over backward compatibility. Do not design for rolling
-  deploys or for workers from two releases sharing one database.
-- A migration may clear data when that is simpler than converting it.
-- Advisory lock key values (`LockNamespace`) and Celery task names may change between
-  releases, provided every process is restarted together.
+- A release must work alongside the previous one. Its migration must not break the
+  previous release's code. Both releases must also understand the same Celery task
+  names and messages, job types, and advisory lock key values (`LockNamespace`).
+- When a change cannot meet that, label its pull request `deploy: stop-first`. Its
+  deploy stops the services before migrating and starts them afterwards. Every pull
+  request with a migration should decide whether it needs the label.
+- A migration may still clear data when that is simpler than converting it, provided
+  the previous release's code keeps working, or the pull request is labeled
+  `deploy: stop-first`.
+- Prefer internal consistency over backward compatibility beyond the previous release.
 
 ## Application architecture
 
@@ -148,6 +156,19 @@ understands Python but may not know the surrounding codebase.
   is necessary, explain it where it first appears.
 - Write test docstrings as statements of the behavior being verified. Do not describe
   them only in terms of how a broken implementation would fail.
+
+Write documentation prose in short, plain sentences. This applies to `README.md`,
+`ARCHITECTURE.md`, and the guides in `docs/`.
+
+- Give each sentence one main idea. Split a sentence that joins several clauses with
+  colons, semicolons, or long chains of commas.
+- Do not use a colon to start a clause or a list in the middle of a sentence. End the
+  sentence with a full stop and start the list or the next sentence after it.
+- Put lists of items in a bulleted list or a table rather than in one long sentence.
+- Explain a reason or a consequence in its own sentence, such as "That way, …" or
+  "As a result, …", rather than in a parenthetical or a trailing clause.
+- Prefer complete sentences in table cells. Do not pack several facts into one cell
+  with semicolons.
 
 Keep API messages and other developer-facing text clear and stable. Tests should assert
 stable structure and meaning without unnecessarily depending on third-party wording.
