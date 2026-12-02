@@ -215,21 +215,34 @@ Some pieces need others to exist first, so the order of these steps matters.
 
 1. Create the state bucket `go-workspace-sabe`. Turn versioning on and block public
    access. Then run `just init`.
-2. Create the parameters `database-password`, `redis-password`, `redis-url`, and
-   `application-secret`, as described in [Secrets](#secrets). Terraform's first plan
-   fails with `ParameterNotFound` until `database-password` exists.
-3. Push a SABE image to Docker Hub. Set its digest as `image` in `terraform.tfvars`.
-4. Plan and apply the network and the database. Then create `database-url`, using the
-   `database_address` output.
-5. Plan and apply everything else. You can then run the migrate task by hand. It creates
-   the database schema and loads authorization data.
-6. Create the `dev` GitHub OAuth app in the `geneontology` organization. Its callback
-   URL is `https://sabe-dev.geneontology.io/auth/github/callback`. Store its client
-   secret as `github-oauth-client-secret`, and set its client ID in `terraform.tfvars`.
-7. In Cloudflare's `geneontology.io` zone, add a proxied CNAME record named `sabe-dev`.
-   Point it at the load balancer's DNS name, which `just output` shows. Then apply the
-   Route 53 records in `load_balancer.tf`. Cloudflare issues its own certificate for the
-   name within a few minutes.
+2. Create the `dev` GitHub OAuth app in the `geneontology` organization. Its callback
+   URL is `https://sabe-dev.geneontology.io/auth/github/callback`. The callback only
+   needs to work once the public name exists, in step 7.
+3. Create the parameters `database-password`, `redis-password`, `redis-url`,
+   `application-secret`, and `github-oauth-client-secret`, as described in
+   [Secrets](#secrets). Terraform's first plan fails with `ParameterNotFound` until
+   `database-password` exists.
+4. Push a SABE image to Docker Hub. Then fill in `terraform.tfvars`. Set `image` to the
+   image's digest, `github_oauth_client_id` to the OAuth app's client ID, and
+   `alarm_emails` to the addresses that should receive alarms.
+5. Create the database, along with the network it needs. The database must exist
+   before its URL can be stored, so target it on its own first.
+
+   ```bash
+   terraform -chdir=dev plan -target=aws_db_instance.main -out=dev.tfplan
+   just apply
+   ```
+
+   Then create `database-url`, using the `database_address` output.
+6. Run `just plan` and `just apply` to create everything else. Confirm the alarm
+   subscriptions from the emails AWS sends. Then run a deploy by hand. Its migrate task
+   creates the database schema and loads authorization data.
+7. The apply in step 6 also created the Route 53 records that send
+   `sabe-dev.geneontology.io` to Cloudflare. In Cloudflare's `geneontology.io` zone,
+   add a proxied CNAME record named `sabe-dev`. Point it at the load balancer's DNS
+   name, which `just output` shows. Until that record exists, requests to the name get
+   an error page from Cloudflare. Cloudflare issues its own certificate for the name
+   within a few minutes of the record being added.
 8. Sign in at `/token-management` and create a token with the `admin/global` role. Use
    it to load reference data through the admin API. You can also let the scheduler load
    it overnight.
@@ -337,15 +350,18 @@ before the revert is deployed. Follow these steps.
    ```bash
    network=$(aws ecs describe-services --cluster sabe-dev --services worker \
      --query 'services[0].networkConfiguration' --output json)
-   aws ecs run-task --cluster sabe-dev --task-definition sabe-dev-migrate \
+   task=$(aws ecs run-task --cluster sabe-dev --task-definition sabe-dev-migrate \
      --launch-type FARGATE --network-configuration "$network" \
      --overrides '{"containerOverrides": [{"name": "migrate",
        "command": ["alembic", "downgrade", "<previous revision>"]}]}' \
-     --query 'tasks[0].taskArn' --output text
+     --query 'tasks[0].taskArn' --output text)
+   aws ecs wait tasks-stopped --cluster sabe-dev --tasks "$task"
+   aws ecs describe-tasks --cluster sabe-dev --tasks "$task" \
+     --query 'tasks[0].[containers[0].exitCode, stoppedReason]' --output text
+   aws logs tail /sabe/dev/migrate --since 30m
    ```
 
-   Wait for the task to finish with `aws ecs wait tasks-stopped`. Then check its exit
-   code and its log in `/sabe/dev/migrate`.
+   The exit code must be `0`. The log shows Alembic's downgrade steps.
 3. Merge the revert with the `deploy: stop-first` label. Its deploy finds the database
    already at the older revision. It then starts the services with the older code.
 
