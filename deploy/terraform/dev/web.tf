@@ -23,11 +23,17 @@ resource "aws_ecs_task_definition" "web" {
 
   container_definitions = jsonencode([
     {
-      name        = "web"
-      image       = var.image
-      essential   = true
-      environment = local.sabe_environment
-      secrets     = local.sabe_secrets
+      name      = "web"
+      image     = var.image
+      essential = true
+      # GitHub sign-in, which only the web container uses.
+      environment = concat(local.sabe_environment, [
+        { name = "SABE_GITHUB_OAUTH_CLIENT_ID", value = var.github_oauth_client_id },
+        { name = "SABE_GITHUB_OAUTH_CALLBACK_URL", value = "https://sabe-dev.geneontology.io/auth/github/callback" },
+      ])
+      secrets = concat(local.sabe_secrets, [
+        { name = "SABE_GITHUB_OAUTH_CLIENT_SECRET", valueFrom = "${local.parameters}/github-oauth-client-secret" },
+      ])
       portMappings = [
         { containerPort = 8000, protocol = "tcp" },
       ]
