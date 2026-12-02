@@ -7,3 +7,6 @@ image = ""
 
 # Email addresses that receive SABE dev's alarms.
 alarm_emails = []
+
+# The client ID of SABE dev's GitHub OAuth app.
+github_oauth_client_id = ""

@@ -102,3 +102,24 @@ resource "aws_lb_listener" "http" {
     }
   }
 }
+
+# SABE dev's public name. In Cloudflare's partial setup for `geneontology.io`, Route 53
+# points the name at Cloudflare, which answers visitors and passes their requests on
+# to the load balancer.
+resource "aws_route53_record" "public" {
+  zone_id = data.aws_route53_zone.geneontology.zone_id
+  name    = "sabe-dev.geneontology.io"
+  type    = "CNAME"
+  ttl     = 300
+  records = ["sabe-dev.geneontology.io.cdn.cloudflare.net"]
+}
+
+# Hands the certificate checks for SABE dev's public name to Cloudflare, so Cloudflare
+# can obtain and renew the certificate it shows visitors.
+resource "aws_route53_record" "cloudflare_certificate" {
+  zone_id = data.aws_route53_zone.geneontology.zone_id
+  name    = "_acme-challenge.sabe-dev.geneontology.io"
+  type    = "CNAME"
+  ttl     = 300
+  records = ["sabe-dev.geneontology.io.e3df2d1704273d51.dcv.cloudflare.com"]
+}

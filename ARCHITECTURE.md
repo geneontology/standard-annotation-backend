@@ -1095,6 +1095,9 @@ FastAPI web container
 Celery worker container
   Runs import/export jobs and other long-running background tasks.
 
+Celery Beat scheduler container
+  Sends scheduled reference data refreshes and QC reports to the worker.
+
 PostgreSQL
   Authoritative relational database, preferably AWS RDS in deployed environments.
 
@@ -1102,7 +1105,8 @@ Redis
   Self-managed Redis container used as the Celery broker.
 
 S3-compatible object storage
-  Stores uploaded import files, generated export files, and large job artifacts.
+  Stores uploaded import files, generated export files, and large job artifacts. No
+  current feature needs it, so no deployed environment has it yet.
 ```
 
 Local development should use Docker Compose to run the web app, worker, PostgreSQL, and
@@ -1132,9 +1136,18 @@ instances, S3 buckets, OAuth credentials, secrets, and configuration. It should 
 to preview merged code before production deployment. It should not share mutable
 production data except through explicit, controlled snapshots or imports.
 
-The deployment flow should be simple and mostly automated. When a GitHub PR is merged,
-CI should build and publish the application image, run the required checks, apply
-migrations to the `dev` environment, and deploy the web and worker services there.
+The `dev` environment exists and follows this design: ECS on Fargate for web, worker,
+scheduler, and a password-protected Redis container; RDS PostgreSQL in private
+subnets; an application load balancer behind Cloudflare; secrets in SSM Parameter
+Store; images on Docker Hub; and Terraform in `deploy/terraform/dev/`. To avoid a NAT
+gateway, its containers run in public subnets with public addresses, and security groups
+admit only the traffic each needs. [`docs/deployment.md`](docs/deployment.md) describes
+how it is built and operated.
+
+The deployment flow should be simple and mostly automated. When a GitHub PR is merged
+and CI passes, a workflow builds and publishes the application image, applies
+migrations to the `dev` environment, and rolls the worker, scheduler, and web services
+there onto the new image.
 Production deployment should be more controlled: an operator should be able to promote a
 tested image to `prod` through a push-button workflow, with migrations and service
 rollout handled by the deployment pipeline rather than by manual shell access.
@@ -1146,6 +1159,12 @@ only after that task succeeds should the web and worker services be updated to t
 image. If the migration fails, the deployment should stop before new application
 containers are rolled out. Application startup should not silently run migrations in
 production.
+
+Deploys replace containers one at a time while the previous release keeps serving, so
+for a few minutes both releases share the database and Redis. A release therefore has
+to work alongside the previous one. A release that cannot, such as one whose migration
+the previous code cannot run against, is marked for a stop-first deploy, which stops
+the services before migrating and accepts a short outage instead.
 
 ### Operational Logging
 

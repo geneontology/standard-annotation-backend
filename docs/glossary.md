@@ -243,3 +243,22 @@ such as `scheduler` or `cli`.
 
 **Audit event.** A durable record of one action: what was done, by which actor, and to
 which annotation, job, or change set.
+
+## Deployment
+
+**`dev`.** SABE's deployed environment on AWS, at `sabe-dev.geneontology.io`. Every
+commit on `main` that passes CI is deployed there; its data is disposable. See the
+[deployment guide](deployment.md).
+
+**Migrate task.** The one-off container a deploy runs before changing any service: it
+applies Alembic migrations and loads authorization if it was never loaded. A deploy
+whose migrate task fails stops there. See [Deploys](deployment.md#deploys).
+
+**Stop-first deploy.** A deploy that stops web, worker, and scheduler before migrating
+and starts them afterwards, for a release that cannot run alongside the previous one.
+A pull request asks for it with the `deploy: stop-first` label. See
+[Compatible releases and stop-first](deployment.md#compatible-releases-and-stop-first).
+
+**Deployed commit.** The commit `dev` runs, recorded in the
+`org.opencontainers.image.revision` label of web's running task definition. A deploy
+only moves `dev` to a commit that contains it. See [Deploys](deployment.md#deploys).

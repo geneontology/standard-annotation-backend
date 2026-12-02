@@ -21,3 +21,10 @@ variable "alarm_emails" {
   description = "Email addresses that receive SABE dev's alarms."
   type        = list(string)
 }
+
+# The client ID of SABE dev's GitHub OAuth app. It isn't secret: GitHub sign-in sends
+# it to the browser. The app's client secret is in SSM.
+variable "github_oauth_client_id" {
+  description = "Client ID of SABE dev's GitHub OAuth app."
+  type        = string
+}
