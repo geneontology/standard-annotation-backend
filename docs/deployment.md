@@ -485,13 +485,32 @@ it once for each new database, as the master user `sabe`, through the tunnel.
 
 1. Create the password and store it in SSM, as described in [Secrets](#secrets). Name
    the parameter `/sabe/dev/database-reader-password`.
-2. Connect as `sabe` with `psql`. The PostgreSQL image that `docker-compose.yml` uses
-   includes `psql`, so you do not need to install it. The master password is in
-   `/sabe/dev/database-password`.
+2. Connect as `sabe` with `psql`. The master password is in
+   `/sabe/dev/database-password`. If `psql` is installed, connect to the tunnel
+   directly.
+
+   ```bash
+   psql "host=localhost port=15432 dbname=sabe user=sabe sslmode=require"
+   ```
+
+   Otherwise, use the `psql` in the PostgreSQL image that `docker-compose.yml` uses.
+   The tunnel listens only on your computer's own loopback address, so the container
+   has to reach that address. How it does so depends on how Docker runs.
+
+   With Docker Desktop, on macOS or Windows, the name `host.docker.internal` reaches
+   your computer's loopback address.
 
    ```bash
    docker run --rm -it postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73 \
      psql "host=host.docker.internal port=15432 dbname=sabe user=sabe sslmode=require"
+   ```
+
+   With Docker Engine on Linux, run the container on the host's network. It then shares
+   your computer's loopback address, and `localhost` reaches the tunnel.
+
+   ```bash
+   docker run --rm -it --network host postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73 \
+     psql "host=localhost port=15432 dbname=sabe user=sabe sslmode=require"
    ```
 
 3. Create the login and give it read access.
