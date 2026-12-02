@@ -169,6 +169,7 @@ never put a secret's value in `environment`.
 | `/sabe/dev/redis-url`                  | web, worker, scheduler, migrate       | `redis://:<password>@redis.sabe-dev.internal:6379/0`           |
 | `/sabe/dev/application-secret`         | web, worker, scheduler, migrate       | 64 hexadecimal characters                                      |
 | `/sabe/dev/github-oauth-client-secret` | web                                   | The `dev` OAuth app's client secret                            |
+| `/sabe/dev/database-reader-password`   | people browsing the database          | 48 hexadecimal characters, for the `sabe_reader` login         |
 
 Terraform needs the database password to create the database. It reads the password with
 an ephemeral read and passes it to RDS as a write-only argument. The password is never
@@ -246,6 +247,9 @@ Some pieces need others to exist first, so the order of these steps matters.
 8. Sign in at `/token-management` and create a token with the `admin/global` role. Use
    it to load reference data through the admin API. You can also let the scheduler load
    it overnight.
+9. Create the `sabe_reader` login for browsing the database, as described in [Creating
+   the read-only login](#creating-the-read-only-login). The login lives in the database,
+   so it has to be created again whenever the database is rebuilt.
 
 ## Deploys
 
@@ -412,6 +416,96 @@ the AWS CLI.
 aws ecs execute-command --cluster sabe-dev --task <task ID> --container web \
   --interactive --command /bin/bash
 ```
+
+### Browsing the database
+
+The database has no public address, so a database client cannot reach it directly.
+Instead, Session Manager forwards a port on your computer through a running web
+container to the database. RDS sees the connection come from the web container, which
+its security group already allows. Nothing is opened to the internet, and your AWS
+permissions decide who can open the tunnel.
+
+Browse as the `sabe_reader` login, not as the master user `sabe`. `sabe_reader` can read
+every table but cannot change anything.
+
+Opening the tunnel needs AWS's Session Manager plugin for the AWS CLI. Run these
+commands in a terminal of their own, and leave it running while you use the database.
+
+```bash
+task=$(aws ecs list-tasks --cluster sabe-dev --service-name web \
+  --query 'taskArns[0]' --output text)
+runtime=$(aws ecs describe-tasks --cluster sabe-dev --tasks "$task" \
+  --query 'tasks[0].containers[0].runtimeId' --output text)
+address=$(aws rds describe-db-instances --db-instance-identifier sabe-dev \
+  --query 'DBInstances[0].Endpoint.Address' --output text)
+aws ssm start-session --target "ecs:sabe-dev_${task##*/}_${runtime}" \
+  --document-name AWS-StartPortForwardingSessionToRemoteHost \
+  --parameters "{\"host\":[\"$address\"],\"portNumber\":[\"5432\"],\"localPortNumber\":[\"15432\"]}"
+```
+
+The command prints `Waiting for connections...` once the tunnel is open. Stop it with
+Ctrl-C. A deploy replaces the web container, which closes the tunnel. Run the commands
+again to open a new one.
+
+Then connect your database client with these settings.
+
+| Setting  | Value                                                                    |
+|----------|--------------------------------------------------------------------------|
+| Host     | `localhost`                                                              |
+| Port     | `15432`                                                                  |
+| Database | `sabe`                                                                   |
+| User     | `sabe_reader`                                                            |
+| Password | The value of `/sabe/dev/database-reader-password`                        |
+| SSL mode | `verify-ca`, with Amazon's RDS certificate bundle as the root certificate |
+
+Download the certificate bundle once.
+
+```bash
+mkdir -p ~/.postgresql
+curl -sS -o ~/.postgresql/rds-global-bundle.pem \
+  https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+```
+
+The `verify-ca` mode checks that the server's certificate comes from Amazon's RDS
+authority. The stricter `verify-full` mode would fail. It also compares the
+certificate's name with the host, and through the tunnel the host is `localhost`.
+
+To copy the password without displaying it, run this command and paste the result into
+your client. Clear the clipboard afterwards with `pbcopy < /dev/null`.
+
+```bash
+aws ssm get-parameter --name /sabe/dev/database-reader-password --with-decryption \
+  --query Parameter.Value --output text | tr -d '\n' | pbcopy
+```
+
+#### Creating the read-only login
+
+`sabe_reader` exists in the database itself, not in Terraform or the migrations. Create
+it once for each new database, as the master user `sabe`, through the tunnel.
+
+1. Create the password and store it in SSM, as described in [Secrets](#secrets). Name
+   the parameter `/sabe/dev/database-reader-password`.
+2. Connect as `sabe` with `psql`. The PostgreSQL image that `docker-compose.yml` uses
+   includes `psql`, so you do not need to install it. The master password is in
+   `/sabe/dev/database-password`.
+
+   ```bash
+   docker run --rm -it postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73 \
+     psql "host=host.docker.internal port=15432 dbname=sabe user=sabe sslmode=require"
+   ```
+
+3. Create the login and give it read access.
+
+   ```sql
+   CREATE ROLE sabe_reader LOGIN;
+   GRANT pg_read_all_data TO sabe_reader;
+   \password sabe_reader
+   ```
+
+   `pg_read_all_data` is a role built into PostgreSQL. Its members can read every
+   table, including tables that later migrations add. `\password` asks for the new
+   password and sends only a hash of it. So the password never appears in a SQL
+   statement or in the database's logs.
 
 ### Alarms
 
