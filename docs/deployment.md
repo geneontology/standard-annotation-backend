@@ -421,11 +421,11 @@ stop-first deploy.
 Cloudflare does not cache SABE's responses. Responses carry the header
 `cf-cache-status: DYNAMIC`.
 
-Cloudflare's Browser Integrity Check blocks requests that use the `User-Agent` of
-Python's standard `urllib` library, `Python-urllib/3.x`. It answers them with `403` and
-the body `error code: 1010`. Those requests never reach SABE. A client built on
-`urllib` must send its own `User-Agent`. Clients such as `curl`, `requests`, and `httpx`
-are not affected.
+Cloudflare's Browser Integrity Check is turned off for `sabe-dev.geneontology.io`. The
+check is meant for websites, and it rejects some ordinary API clients. For example, it
+answered requests from Python's standard `urllib` library with `403` and the body
+`error code: 1010`. If a client gets that answer from `dev` again, the check has been
+turned back on, and the request never reached SABE.
 
 ### Scheduled jobs
 
