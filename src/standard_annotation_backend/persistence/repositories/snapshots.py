@@ -162,18 +162,6 @@ class SnapshotRepository:
         """Return the source's active snapshot without locking it."""
         return self.session.scalar(_active(kind, source_key))
 
-    def lock_active(
-        self, kind: SnapshotKind, source_key: str
-    ) -> ReferenceSnapshotRecord | None:
-        """Return the source's active snapshot, locked against pruning.
-
-        The lock is held until the transaction ends. Activating a newer snapshot
-        does not wait for it.
-        """
-        return self.session.scalar(
-            _active(kind, source_key).with_for_update(read=True, key_share=True)
-        )
-
     def active_source_keys(self, kind: SnapshotKind) -> tuple[str, ...]:
         """Return the source keys of the kind that have an active snapshot."""
         return tuple(

@@ -14,7 +14,11 @@ from uuid import UUID
 from fastapi import Body
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, WithJsonSchema
 
-from standard_annotation_backend.api.dependencies import PageLimit, PageOffset
+from standard_annotation_backend.api.dependencies import (
+    IncludeTotal,
+    PageCursor,
+    PageLimit,
+)
 from standard_annotation_backend.api.examples import CHANGE_SET_PROPOSAL_EXAMPLES
 from standard_annotation_backend.domain.annotation_search import AnnotationFilter
 from standard_annotation_backend.domain.annotations import (
@@ -31,6 +35,7 @@ from standard_annotation_backend.domain.change_sets import (
     ChangeSetState,
 )
 from standard_annotation_backend.domain.jobs import JobStatus, JobType
+from standard_annotation_backend.domain.pagination import PageRequest
 from standard_annotation_backend.domain.qc_reports import (
     ISSUE_TYPES,
     IssueTypeEntry,
@@ -205,6 +210,7 @@ class AnnotationSearchQuery(BaseModel):
         interacting_taxon_id: Taxon identifiers that must all be present.
         annotation_date: Annotation date to match.
         assigned_by: Assigning organization to match.
+        owning_group_id: Owning group identifier to match.
     """
 
     db_object_id: str | None = None
@@ -226,6 +232,10 @@ class AnnotationSearchQuery(BaseModel):
     interacting_taxon_id: list[str] | None = None
     annotation_date: date | None = None
     assigned_by: str | None = None
+    owning_group_id: Annotated[
+        NonBlankString | None,
+        Field(description="Only annotations owned by this group."),
+    ] = None
 
     def to_filter(self) -> AnnotationFilter:
         """Return these parameters as annotation search criteria.
@@ -253,23 +263,40 @@ class AnnotationSearchQuery(BaseModel):
             interacting_taxon_id=tuple(self.interacting_taxon_id or ()),
             annotation_date=self.annotation_date,
             assigned_by=self.assigned_by,
+            owning_group_id=self.owning_group_id,
         )
 
 
-class AnnotationListQuery(AnnotationSearchQuery):
+class PageQuery(BaseModel):
+    """Describe the query parameters that request one page of a list.
+
+    A client reads a list from the start, then passes each page's `next_cursor`
+    back as `cursor` until `next_cursor` is null.
+
+    Attributes:
+        limit: Maximum number of items to return.
+        cursor: The previous page's `next_cursor`, or `None` for the first page.
+        include_total: Whether to count every matching item.
+    """
+
+    limit: PageLimit = 50
+    cursor: PageCursor = None
+    include_total: IncludeTotal = False
+
+    def to_page_request(self) -> PageRequest:
+        """Return these parameters as the page request that services accept."""
+        return PageRequest(
+            limit=self.limit, cursor=self.cursor, include_total=self.include_total
+        )
+
+
+class AnnotationListQuery(AnnotationSearchQuery, PageQuery):
     """Describe every query parameter accepted by the annotation search route.
 
     FastAPI documents a query-parameter model as individual parameters only when
     it is the route's sole query input, so the pagination parameters are part of
     this model rather than separate route arguments.
-
-    Attributes:
-        limit: Maximum number of annotations to return.
-        offset: Number of matching annotations to skip.
     """
-
-    limit: PageLimit = 50
-    offset: PageOffset = 0
 
 
 class AnnotationResource(BaseModel):
@@ -448,18 +475,24 @@ class PageResource[T](BaseModel):
 
     Each paginated endpoint declares its own subclass with a concrete item type, so
     every page keeps its own name and description in the OpenAPI document.
-
-    Attributes:
-        items: Resources included in this page.
-        total: Number of matching resources across all pages.
-        limit: Maximum number of resources requested for this page.
-        offset: Number of matching resources skipped before this page.
     """
 
-    items: list[T]
-    total: int
-    limit: int
-    offset: int
+    items: list[T] = Field(description="Resources included in this page, in order.")
+    limit: int = Field(
+        description="Maximum number of resources requested for this page."
+    )
+    next_cursor: str | None = Field(
+        description=(
+            "Pass this back as `cursor` to read the next page. It is null when no "
+            "more resources follow this page."
+        )
+    )
+    total: int | None = Field(
+        description=(
+            "Number of matching resources across all pages. It is null unless the "
+            "request set `include_total=true`."
+        )
+    )
 
     @classmethod
     def from_result_page[S](
@@ -477,9 +510,9 @@ class PageResource[T](BaseModel):
         """
         return cls(
             items=[convert(item) for item in result.items],
-            total=result.total,
             limit=result.limit,
-            offset=result.offset,
+            next_cursor=result.next_cursor,
+            total=result.total,
         )
 
 
@@ -808,7 +841,7 @@ IssueTypeParameter = Annotated[
 """An issue type, documented with each value's title and GO Rule link."""
 
 
-class QcFindingQuery(BaseModel):
+class QcFindingQuery(PageQuery):
     """Filter and page a report's findings."""
 
     model_config = ConfigDict(extra="forbid")
@@ -821,8 +854,6 @@ class QcFindingQuery(BaseModel):
         NonBlankString | None,
         Field(description="Only findings for this group's annotations."),
     ] = None
-    limit: PageLimit = 50
-    offset: PageOffset = 0
 
 
 class QcGroupCountsResource(BaseModel):
@@ -981,7 +1012,7 @@ class QcFindingPageResponse(PageResource[QcFindingResource]):
         )
 
 
-class QcReportListQuery(BaseModel):
+class QcReportListQuery(PageQuery):
     """Filter and page the list of QC reports."""
 
     model_config = ConfigDict(extra="forbid")
@@ -989,8 +1020,6 @@ class QcReportListQuery(BaseModel):
     status: Annotated[
         JobStatus | None, Field(description="Only reports in this state.")
     ] = None
-    limit: PageLimit = 50
-    offset: PageOffset = 0
 
 
 class QcReportListItemResource(BaseModel):

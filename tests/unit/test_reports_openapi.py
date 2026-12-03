@@ -54,6 +54,21 @@ def test_findings_document_expired_and_unfinished_reports(schema: dict) -> None:
     assert "`report_findings_expired`" in responses["410"]["description"]
     assert "`report_not_completed`" in responses["409"]["description"]
     assert "`unknown_query_parameter`" in responses["422"]["description"]
+    assert "`invalid_cursor`" in responses["422"]["description"]
+
+
+def test_findings_are_listed_with_filter_and_paging_parameters(schema: dict) -> None:
+    """The findings route documents its filters and keyset paging parameters."""
+    operation = schema["paths"][FINDINGS]["get"]
+
+    assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/QcFindingPageResponse"
+    }
+    assert {
+        parameter["name"]
+        for parameter in operation["parameters"]
+        if parameter["in"] == "query"
+    } == {"issue_type", "owning_group_id", "limit", "cursor", "include_total"}
 
 
 def test_the_issue_type_filter_is_an_enum_with_titles_and_links(schema: dict) -> None:
@@ -87,10 +102,12 @@ def test_reports_are_listed_with_status_and_paging_parameters(schema: dict) -> N
     }
     assert set(operation["responses"]) == {"200", "401", "403", "422", "500", "503"}
     assert "`unknown_query_parameter`" in operation["responses"]["422"]["description"]
+    assert "`invalid_cursor`" in operation["responses"]["422"]["description"]
     assert {parameter["name"] for parameter in operation["parameters"]} == {
         "status",
         "limit",
-        "offset",
+        "cursor",
+        "include_total",
     }
     item = schema["components"]["schemas"]["QcReportListItemResource"]
     assert "findings_available" in item["required"]

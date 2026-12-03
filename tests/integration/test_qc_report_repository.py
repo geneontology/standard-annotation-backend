@@ -55,7 +55,7 @@ def _report(
     ).job_id
 
 
-def _total(unit_of_work_factory: UnitOfWorkFactory, job_id: UUID) -> int:
+def _total(unit_of_work_factory: UnitOfWorkFactory, job_id: UUID) -> int | None:
     with unit_of_work_factory() as uow:
         return uow.qc_reports.findings_page(
             job_id,
@@ -63,7 +63,8 @@ def _total(unit_of_work_factory: UnitOfWorkFactory, job_id: UUID) -> int:
             created_by=None,
             issue_type=None,
             limit=10,
-            offset=0,
+            after=None,
+            include_total=True,
         ).total
 
 
@@ -107,7 +108,8 @@ def test_batches_accumulate_counts_by_group_and_issue_type(
             created_by="curator",
             issue_type="gorule_0000055",
             limit=10,
-            offset=0,
+            after=None,
+            include_total=True,
         )
         assert [record.annotation_id for record in page.items] == [UUID(int=1)]
         assert page.total == 1

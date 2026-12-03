@@ -14,6 +14,7 @@ from standard_annotation_backend.domain.auth import (
     AuthorizationScope,
     RequestContext,
 )
+from standard_annotation_backend.domain.pagination import CursorKind, encode_cursor
 from standard_annotation_backend.main import app
 from standard_annotation_backend.persistence.models import (
     AnnotationCommentRecord,
@@ -112,15 +113,15 @@ def test_create_and_list_comments_pin_the_current_annotation_version(
     )
 
     listed = integration_api_client.get(
-        f"/annotations/{annotation_id}/comments?limit=20&offset=0"
+        f"/annotations/{annotation_id}/comments?limit=20&include_total=true"
     )
 
     assert listed.status_code == status.HTTP_200_OK
     assert listed.json() == {
         "items": [body],
-        "total": 1,
         "limit": 20,
-        "offset": 0,
+        "next_cursor": None,
+        "total": 1,
     }
 
 
@@ -155,10 +156,27 @@ def test_create_pins_the_actual_current_annotation_version(
     assert [item["annotation_version"] for item in listed.json()["items"]] == [2]
 
 
+def _walk_comments(
+    client: TestClient, annotation_id: object, *, limit: int
+) -> list[list[object]]:
+    """Follow `next_cursor` through an annotation's comments and return each page."""
+    path = f"/annotations/{annotation_id}/comments"
+    pages: list[list[object]] = []
+    params: dict[str, str | int] = {"limit": limit}
+    while True:
+        response = client.get(path, params=params)
+        assert response.status_code == status.HTTP_200_OK
+        body = response.json()
+        pages.append([item["comment_id"] for item in body["items"]])
+        if body["next_cursor"] is None:
+            return pages
+        params = {"limit": limit, "cursor": body["next_cursor"]}
+
+
 def test_comment_listing_paginates_visible_comments(
     integration_api_client: TestClient,
 ) -> None:
-    """List returns the requested stable slice and the full visible count."""
+    """A page holds the requested number of comments and the full visible count."""
     annotation = _create_annotation(integration_api_client)
     annotation_id = annotation["annotation_id"]
     comments = [
@@ -167,16 +185,97 @@ def test_comment_listing_paginates_visible_comments(
     ]
 
     response = integration_api_client.get(
-        f"/annotations/{annotation_id}/comments?limit=1&offset=1"
+        f"/annotations/{annotation_id}/comments?limit=1&include_total=true"
     )
 
     assert response.status_code == status.HTTP_200_OK
-    assert response.json() == {
-        "items": [comments[1]],
-        "total": 3,
-        "limit": 1,
-        "offset": 1,
-    }
+    body = response.json()
+    assert body["items"] == [comments[0]]
+    assert body["total"] == 3
+    assert body["limit"] == 1
+    assert body["next_cursor"] is not None
+
+
+def test_comment_listing_cursor_walk_returns_each_comment_once(
+    integration_api_client: TestClient,
+) -> None:
+    """Following `next_cursor` returns every comment once, oldest first.
+
+    A last page that holds exactly `limit` comments has no `next_cursor`.
+    """
+    annotation = _create_annotation(integration_api_client)
+    annotation_id = annotation["annotation_id"]
+    comment_ids = [
+        _create_comment(integration_api_client, annotation_id, body=f"Comment {index}")[
+            "comment_id"
+        ]
+        for index in range(4)
+    ]
+
+    partial = _walk_comments(integration_api_client, annotation_id, limit=3)
+    exactly_full = _walk_comments(integration_api_client, annotation_id, limit=2)
+
+    assert partial == [comment_ids[0:3], comment_ids[3:4]]
+    assert exactly_full == [comment_ids[0:2], comment_ids[2:4]]
+
+
+@pytest.mark.parametrize(
+    ("params", "expected_code"),
+    [
+        ({"offset": 0}, "unknown_query_parameter"),
+        (
+            {"cursor": encode_cursor(CursorKind.ANNOTATION_VERSIONS, (1,))},
+            "invalid_cursor",
+        ),
+        ({"cursor": "!!!"}, "invalid_cursor"),
+    ],
+)
+def test_comment_listing_rejects_offset_and_invalid_cursors(
+    integration_api_client: TestClient,
+    params: dict[str, str | int],
+    expected_code: str,
+) -> None:
+    """Comment listing rejects `offset` and cursors that are malformed or foreign."""
+    annotation = _create_annotation(integration_api_client)
+
+    response = integration_api_client.get(
+        f"/annotations/{annotation['annotation_id']}/comments", params=params
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["error"]["code"] == expected_code
+
+
+def test_comment_listing_of_a_deleted_annotation_is_not_found(
+    integration_api_client: TestClient,
+) -> None:
+    """Comments of a soft-deleted annotation cannot be listed.
+
+    The response is the same `annotation_not_found` error as for an unknown
+    annotation, even when the annotation still has comments.
+    """
+    annotation = _create_annotation(integration_api_client)
+    annotation_id = annotation["annotation_id"]
+    _create_comment(integration_api_client, annotation_id)
+    deleted = integration_api_client.delete(
+        f"/annotations/{annotation_id}", headers={"If-Match": '"1"'}
+    )
+    assert deleted.status_code == status.HTTP_204_NO_CONTENT
+
+    response = integration_api_client.get(f"/annotations/{annotation_id}/comments")
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json()["error"]["code"] == "annotation_not_found"
+
+
+def test_comment_listing_of_an_unknown_annotation_is_not_found(
+    integration_api_client: TestClient,
+) -> None:
+    """Listing comments of an annotation that never existed returns `404`."""
+    response = integration_api_client.get(f"/annotations/{uuid4()}/comments")
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json()["error"]["code"] == "annotation_not_found"
 
 
 def test_comment_body_cannot_supply_an_annotation_version(
@@ -273,10 +372,14 @@ def test_author_can_edit_and_soft_delete_without_changing_annotation_history(
 
     assert deleted.status_code == status.HTTP_204_NO_CONTENT
     assert deleted.content == b""
-    listed = integration_api_client.get(f"/annotations/{annotation_id}/comments")
+    listed = integration_api_client.get(
+        f"/annotations/{annotation_id}/comments", params={"include_total": "true"}
+    )
     assert listed.json()["items"] == []
     assert listed.json()["total"] == 0
-    history = integration_api_client.get(f"/annotations/{annotation_id}/versions")
+    history = integration_api_client.get(
+        f"/annotations/{annotation_id}/versions", params={"include_total": "true"}
+    )
     assert history.json()["total"] == 1
 
     repeated = integration_api_client.delete(path)

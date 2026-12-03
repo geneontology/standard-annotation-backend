@@ -3,13 +3,12 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Query
 
 from standard_annotation_backend.api.dependencies import (
-    PageLimit,
-    PageOffset,
     get_annotation_service,
     get_authenticated_context,
+    only_query_parameters,
 )
 from standard_annotation_backend.api.errors import (
     BEARER_ERRORS,
@@ -19,12 +18,17 @@ from standard_annotation_backend.api.errors import (
 from standard_annotation_backend.api.models import (
     AnnotationVersionPageResponse,
     AnnotationVersionResource,
+    PageQuery,
+)
+from standard_annotation_backend.domain.annotation_search import (
+    UnknownQueryParameterError,
 )
 from standard_annotation_backend.domain.annotations import (
     AnnotationNotFoundError,
     AnnotationVersionNotFoundError,
 )
 from standard_annotation_backend.domain.auth import RequestContext
+from standard_annotation_backend.domain.pagination import InvalidCursorError
 from standard_annotation_backend.services.annotation_service import AnnotationService
 
 router = APIRouter(
@@ -38,30 +42,39 @@ router = APIRouter(
 @router.get(
     "/{annotation_id}/versions",
     response_model=AnnotationVersionPageResponse,
-    responses=error_responses(AnnotationNotFoundError),
+    dependencies=[Depends(only_query_parameters(PageQuery))],
+    # Route-level entries replace the router's entries for the same status, so
+    # the request-validation error is listed again here.
+    responses=error_responses(
+        AnnotationNotFoundError,
+        UnknownQueryParameterError,
+        InvalidCursorError,
+        RequestValidationFailedError,
+    ),
 )
 def list_annotation_versions(
     annotation_id: UUID,
     service: Annotated[AnnotationService, Depends(get_annotation_service)],
     context: Annotated[RequestContext, Depends(get_authenticated_context)],
-    limit: PageLimit = 50,
-    offset: PageOffset = 0,
+    query: Annotated[PageQuery, Query()],
 ) -> AnnotationVersionPageResponse:
     """Return saved annotation versions from oldest to newest.
+
+    To read the next page, a client passes the response's `next_cursor` back
+    as `cursor`.
 
     Args:
         annotation_id: Identifier of the annotation whose history is requested.
         service: Annotation operations for this request.
         context: Authenticated identity and current annotation ownership scope.
-        limit: Maximum number of versions to return.
-        offset: Number of versions to skip.
+        query: Pagination parameters.
 
     Returns:
         The requested versions and pagination information.
     """
     return AnnotationVersionPageResponse.from_service(
         service.list_versions(
-            annotation_id, limit=limit, offset=offset, context=context
+            annotation_id, context=context, page=query.to_page_request()
         )
     )
 

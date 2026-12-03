@@ -19,6 +19,7 @@ from standard_annotation_backend.domain.auth import (
     RequestContext,
 )
 from standard_annotation_backend.domain.jobs import JobStatus, JobType
+from standard_annotation_backend.domain.pagination import CursorKind, encode_cursor
 from standard_annotation_backend.main import app
 from standard_annotation_backend.persistence.models import JobRecord
 from standard_annotation_backend.persistence.repositories import QcReportRepository
@@ -230,7 +231,9 @@ def test_readers_see_findings_within_their_scope_and_counts_by_group(
     """
     _use("read", scope)
     summary = integration_api_client.get(f"{PATH}/{completed_report}").json()
-    findings = integration_api_client.get(f"{PATH}/{completed_report}/findings").json()
+    findings = integration_api_client.get(
+        f"{PATH}/{completed_report}/findings", params={"include_total": "true"}
+    ).json()
 
     assert findings["total"] == visible
     if scope == "global":
@@ -247,7 +250,8 @@ def test_a_reader_of_another_group_sees_no_counts_or_findings(
     _use("read", "group", group="ZFIN")
     summary = integration_api_client.get(f"{PATH}/{completed_report}").json()
     findings = integration_api_client.get(
-        f"{PATH}/{completed_report}/findings", params={"owning_group_id": "MGI"}
+        f"{PATH}/{completed_report}/findings",
+        params={"owning_group_id": "MGI", "include_total": "true"},
     ).json()
 
     assert summary["status"] == "succeeded"
@@ -262,10 +266,16 @@ def test_findings_filter_by_issue_type_and_group_and_page(
     """Filters combine with paging; an issue type with no findings lists nothing."""
     page = integration_api_client.get(
         f"{PATH}/{completed_report}/findings",
-        params={"owning_group_id": "MGI", "issue_type": "unknown_entity", "limit": 1},
+        params={
+            "owning_group_id": "MGI",
+            "issue_type": "unknown_entity",
+            "limit": 1,
+            "include_total": "true",
+        },
     ).json()
     none = integration_api_client.get(
-        f"{PATH}/{completed_report}/findings", params={"issue_type": "gorule_0000002"}
+        f"{PATH}/{completed_report}/findings",
+        params={"issue_type": "gorule_0000002", "include_total": "true"},
     ).json()
 
     assert (page["total"], len(page["items"]), page["limit"]) == (2, 1, 1)
@@ -348,8 +358,12 @@ def test_a_newer_report_expires_older_findings_of_its_scope_only(
 
     expired = integration_api_client.get(f"{PATH}/{completed_report}/findings")
     summary = integration_api_client.get(f"{PATH}/{completed_report}")
-    current = integration_api_client.get(f"{PATH}/{newer}/findings")
-    group_findings = integration_api_client.get(f"{PATH}/{group}/findings")
+    current = integration_api_client.get(
+        f"{PATH}/{newer}/findings", params={"include_total": "true"}
+    )
+    group_findings = integration_api_client.get(
+        f"{PATH}/{group}/findings", params={"include_total": "true"}
+    )
 
     assert expired.status_code == status.HTTP_410_GONE
     assert expired.json()["error"]["code"] == "report_findings_expired"
@@ -420,7 +434,9 @@ def test_a_report_finishing_during_a_read_never_yields_an_empty_page(
         return found
 
     monkeypatch.setattr(QcReportRepository, "has_newer_report", check_then_finish_newer)
-    response = integration_api_client.get(f"{PATH}/{completed_report}/findings")
+    response = integration_api_client.get(
+        f"{PATH}/{completed_report}/findings", params={"include_total": "true"}
+    )
 
     assert finished
     if response.status_code == status.HTTP_200_OK:
@@ -447,7 +463,7 @@ def test_reports_are_listed_newest_first_with_findings_availability(
     _run(unit_of_work_factory, database_engine, newer)
     queued = _start(integration_api_client, {"owning_group_id": "MGI"})
 
-    body = integration_api_client.get(PATH).json()
+    body = integration_api_client.get(PATH, params={"include_total": "true"}).json()
 
     assert body["total"] == 3
     assert [item["report_id"] for item in body["items"]] == [
@@ -513,7 +529,7 @@ def test_readers_list_all_groups_reports_and_their_own_groups(
 
     everything = integration_api_client.get(PATH).json()["items"]
     _use("read", scope)
-    visible = integration_api_client.get(PATH).json()
+    visible = integration_api_client.get(PATH, params={"include_total": "true"}).json()
 
     assert {item["report_id"] for item in everything} == {
         str(all_groups),
@@ -534,16 +550,122 @@ def test_the_report_list_filters_by_status_and_pages(
     _start(integration_api_client, {"owning_group_id": "MGI"})
 
     succeeded = integration_api_client.get(PATH, params={"status": "succeeded"}).json()
-    first = integration_api_client.get(PATH, params={"limit": 1}).json()
-    second = integration_api_client.get(PATH, params={"limit": 1, "offset": 1}).json()
+    first = integration_api_client.get(
+        PATH, params={"limit": 1, "include_total": "true"}
+    ).json()
+    second = integration_api_client.get(
+        PATH, params={"limit": 1, "cursor": first["next_cursor"]}
+    ).json()
     unknown = integration_api_client.get(PATH, params={"scope": "MGI"})
 
     assert [item["report_id"] for item in succeeded["items"]] == [str(completed_report)]
     assert (first["total"], len(first["items"]), first["limit"]) == (2, 1, 1)
     assert second["items"][0]["report_id"] == str(completed_report)
+    assert second["next_cursor"] is None
     assert first["items"][0]["report_id"] != second["items"][0]["report_id"]
     assert unknown.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert unknown.json()["error"]["code"] == "unknown_query_parameter"
+
+
+def _walk(client: TestClient, path: str, key: str, *, limit: int) -> list[list[str]]:
+    """Follow `next_cursor` through a list and return each page's `key` values."""
+    pages: list[list[str]] = []
+    params: dict[str, str | int] = {"limit": limit}
+    while True:
+        response = client.get(path, params=params)
+        assert response.status_code == status.HTTP_200_OK
+        body = response.json()
+        pages.append([item[key] for item in body["items"]])
+        if body["next_cursor"] is None:
+            return pages
+        params = {"limit": limit, "cursor": body["next_cursor"]}
+
+
+def test_a_report_list_walk_returns_each_report_once_newest_first(
+    integration_api_client: TestClient, sent: list[UUID]
+) -> None:
+    """Following `next_cursor` returns every report once, newest first.
+
+    A last page that holds exactly `limit` reports has no `next_cursor`.
+    """
+    oldest = _start(integration_api_client, {})
+    middle = _start(integration_api_client, {"owning_group_id": "MGI"})
+    newest = _start(integration_api_client, {"owning_group_id": "RGD"})
+    expected = [str(newest), str(middle), str(oldest)]
+
+    partial = _walk(integration_api_client, PATH, "report_id", limit=2)
+    exactly_full = _walk(integration_api_client, PATH, "report_id", limit=3)
+
+    assert partial == [expected[0:2], expected[2:3]]
+    assert exactly_full == [expected]
+
+
+def test_a_findings_walk_returns_each_finding_once_in_annotation_order(
+    integration_api_client: TestClient, completed_report: UUID
+) -> None:
+    """Following `next_cursor` returns every finding once, in annotation ID order.
+
+    A last page that holds exactly `limit` findings has no `next_cursor`.
+    """
+    path = f"{PATH}/{completed_report}/findings"
+    everything = integration_api_client.get(path).json()["items"]
+    expected = sorted(item["annotation_id"] for item in everything)
+
+    partial = _walk(integration_api_client, path, "annotation_id", limit=2)
+    exactly_full = _walk(integration_api_client, path, "annotation_id", limit=3)
+
+    assert len(expected) == 3
+    assert partial == [expected[0:2], expected[2:3]]
+    assert exactly_full == [expected]
+
+
+@pytest.mark.parametrize("findings", [False, True])
+@pytest.mark.parametrize(
+    ("params", "expected_code"),
+    [
+        ({"offset": 0}, "unknown_query_parameter"),
+        (
+            {"cursor": encode_cursor(CursorKind.ANNOTATION_VERSIONS, (1,))},
+            "invalid_cursor",
+        ),
+        ({"cursor": "!!!"}, "invalid_cursor"),
+    ],
+)
+def test_report_lists_reject_offset_and_invalid_cursors(
+    integration_api_client: TestClient,
+    completed_report: UUID,
+    findings: bool,
+    params: dict[str, str | int],
+    expected_code: str,
+) -> None:
+    """The report and findings lists reject `offset` and foreign or malformed cursors."""
+    path = f"{PATH}/{completed_report}/findings" if findings else PATH
+
+    response = integration_api_client.get(path, params=params)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["error"]["code"] == expected_code
+
+
+def test_a_findings_filter_outside_the_readers_group_counts_zero(
+    integration_api_client: TestClient, completed_report: UUID
+) -> None:
+    """A group filter outside the reader's scope gives an empty page.
+
+    The total is zero when requested and absent otherwise.
+    """
+    _use("read", "group", group="RGD")
+    path = f"{PATH}/{completed_report}/findings"
+
+    counted = integration_api_client.get(
+        path, params={"owning_group_id": "MGI", "include_total": "true"}
+    ).json()
+    uncounted = integration_api_client.get(
+        path, params={"owning_group_id": "MGI"}
+    ).json()
+
+    assert (counted["items"], counted["next_cursor"], counted["total"]) == ([], None, 0)
+    assert (uncounted["items"], uncounted["total"]) == ([], None)
 
 
 @pytest.mark.parametrize("group", ["MGI ", " MGI"])
@@ -552,7 +674,7 @@ def test_a_report_scope_with_surrounding_whitespace_is_rejected(
 ) -> None:
     """A padded group key is invalid input, so no unreadable report scope is stored."""
     response = integration_api_client.post(PATH, json={"owning_group_id": group})
-    listing = integration_api_client.get(PATH)
+    listing = integration_api_client.get(PATH, params={"include_total": "true"})
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert sent == []

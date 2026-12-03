@@ -1,12 +1,17 @@
 """Create request-specific objects used by API routes."""
 
 import re
+from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import Depends, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel
 
 from standard_annotation_backend.config import get_settings
+from standard_annotation_backend.domain.annotation_search import (
+    UnknownQueryParameterError,
+)
 from standard_annotation_backend.domain.auth import (
     AuthenticationRequiredError,
     RequestContext,
@@ -27,8 +32,58 @@ from standard_annotation_backend.services.job_service import JobService
 PageLimit = Annotated[int, Query(ge=1, le=200)]
 """Query parameter for the maximum number of results in one page."""
 
-PageOffset = Annotated[int, Query(ge=0)]
-"""Query parameter for the number of matching results to skip before a page."""
+PageCursor = Annotated[
+    str | None,
+    Query(
+        description=(
+            "Position returned as `next_cursor` by the previous page. Pass it back "
+            "unchanged; its format is not part of the API."
+        ),
+    ),
+]
+"""Query parameter for the position after which a page starts."""
+
+IncludeTotal = Annotated[
+    bool,
+    Query(
+        description=(
+            "Count every matching item and return it as `total`. Counting can be "
+            "slow for large results."
+        )
+    ),
+]
+"""Query parameter that asks for the number of matching results across all pages."""
+
+
+def only_query_parameters(model: type[BaseModel]) -> Callable[[Request], None]:
+    """Return a dependency that rejects query parameters `model` does not define.
+
+    FastAPI ignores unknown query parameters, so a misspelled name would
+    silently fall back to its default. This dependency reports it instead.
+
+    Args:
+        model: The query-parameter model whose field names are allowed.
+
+    Returns:
+        A dependency that raises `UnknownQueryParameterError` for the first
+        query parameter whose name is not a field of `model`.
+    """
+    allowed = frozenset(model.model_fields)
+
+    def reject_unknown(request: Request) -> None:
+        unknown_name = next(
+            (
+                name
+                for name, _value in request.query_params.multi_items()
+                if name not in allowed
+            ),
+            None,
+        )
+        if unknown_name is not None:
+            raise UnknownQueryParameterError(unknown_name)
+
+    return reject_unknown
+
 
 _IF_MATCH_PATTERN = re.compile(r'^"([1-9][0-9]*)"$')
 

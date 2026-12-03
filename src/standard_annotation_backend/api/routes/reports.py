@@ -1,15 +1,14 @@
 """Start, list, and read annotation QC reports and their findings."""
 
-from collections.abc import Callable
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Query, Request, status
-from pydantic import BaseModel
+from fastapi import APIRouter, Body, Depends, Query, status
 
 from standard_annotation_backend.api.dependencies import (
     get_authenticated_context,
     get_unit_of_work_factory,
+    only_query_parameters,
 )
 from standard_annotation_backend.api.errors import (
     BEARER_ERRORS,
@@ -30,6 +29,7 @@ from standard_annotation_backend.domain.annotation_search import (
     UnknownQueryParameterError,
 )
 from standard_annotation_backend.domain.auth import RequestContext
+from standard_annotation_backend.domain.pagination import InvalidCursorError
 from standard_annotation_backend.domain.qc_reports import (
     QcReportFindingsExpiredError,
     QcReportNotCompletedError,
@@ -54,25 +54,6 @@ def get_qc_report_service(
 ) -> QcReportService:
     """Create the QC report service for one request."""
     return QcReportService(unit_of_work_factory, lambda job: tasks.dispatch_job(job))
-
-
-def _only_query_parameters(model: type[BaseModel]) -> Callable[[Request], None]:
-    """Return a dependency that rejects query parameters `model` does not define."""
-    allowed = frozenset(model.model_fields)
-
-    def reject_unknown(request: Request) -> None:
-        unknown_name = next(
-            (
-                name
-                for name, _value in request.query_params.multi_items()
-                if name not in allowed
-            ),
-            None,
-        )
-        if unknown_name is not None:
-            raise UnknownQueryParameterError(unknown_name)
-
-    return reject_unknown
 
 
 @router.post(
@@ -105,15 +86,18 @@ def start_qc_report(
 @router.get(
     "/annotation-qc",
     response_model=QcReportPageResponse,
-    dependencies=[Depends(_only_query_parameters(QcReportListQuery))],
-    responses=error_responses(UnknownQueryParameterError, RequestValidationFailedError),
+    dependencies=[Depends(only_query_parameters(QcReportListQuery))],
+    responses=error_responses(
+        UnknownQueryParameterError, InvalidCursorError, RequestValidationFailedError
+    ),
     summary="List QC reports",
     description=(
         "List QC reports newest first, with whether each report's findings can "
         "still be read. A global reader sees every report; other readers see "
         "all-groups reports and their own group's reports. This limit applies "
         "only to the list: any report can be read by ID, with counts and "
-        "findings limited to the reader's scope. Requires the read role."
+        "findings limited to the reader's scope. To read the next page, pass "
+        "`next_cursor` back as `cursor`. Requires the read role."
     ),
     response_description="One page of reports",
 )
@@ -124,9 +108,7 @@ def list_qc_reports(
 ) -> QcReportPageResponse:
     """Return one page of the reports covering the caller's group."""
     return QcReportPageResponse.from_service(
-        service.list(
-            context, status=query.status, limit=query.limit, offset=query.offset
-        )
+        service.list(context, status=query.status, page=query.to_page_request())
     )
 
 
@@ -154,20 +136,21 @@ def read_qc_report(
 @router.get(
     "/annotation-qc/{report_id}/findings",
     response_model=QcFindingPageResponse,
-    dependencies=[Depends(_only_query_parameters(QcFindingQuery))],
+    dependencies=[Depends(only_query_parameters(QcFindingQuery))],
     responses=error_responses(
         QcReportNotFoundError,
         QcReportNotCompletedError,
         QcReportFindingsExpiredError,
         UnknownQueryParameterError,
+        InvalidCursorError,
         RequestValidationFailedError,
     ),
     summary="List a QC report's findings",
     description=(
         "List the findings of a succeeded report, in annotation ID order, within "
         "the caller's ownership scope as in annotation search. Findings are kept "
-        "only for the most recent succeeded report of each scope. Requires the "
-        "read role."
+        "only for the most recent succeeded report of each scope. To read the "
+        "next page, pass `next_cursor` back as `cursor`. Requires the read role."
     ),
     response_description="One page of findings",
 )
@@ -184,7 +167,6 @@ def list_qc_findings(
             report_id,
             issue_type=query.issue_type,
             owning_group_id=query.owning_group_id,
-            limit=query.limit,
-            offset=query.offset,
+            page=query.to_page_request(),
         )
     )

@@ -98,7 +98,9 @@ def test_direct_create_stores_current_version_and_derived_values(
     with unit_of_work_factory() as unit_of_work:
         repository = unit_of_work.annotations
         current = repository.get(annotation_id)
-        versions = repository.list_versions_page(annotation_id, limit=100, offset=0)
+        versions = repository.list_versions_page(
+            annotation_id, limit=100, after=None, include_total=False
+        )
         assert current is not None
         assert current.current_version == 1
         assert current.status == AnnotationStatus.ACTIVE
@@ -113,7 +115,7 @@ def test_direct_create_stores_current_version_and_derived_values(
             AnnotationFilter(interacting_taxon_id=("NCBITaxon:9606",)),
         ):
             found = repository.list_active(
-                criteria, OwnershipScope(), limit=10, offset=0
+                criteria, OwnershipScope(), limit=10, after=None, include_total=False
             )
             assert [record.annotation_id for record in found.items] == [annotation_id]
         key = duplicate_key(validated_annotation)
@@ -213,7 +215,7 @@ def test_update_appends_version_and_replaces_current_derived_values(
         repository = unit_of_work.annotations
         current = repository.get(annotation_id)
         versions = repository.list_versions_page(
-            annotation_id, limit=100, offset=0
+            annotation_id, limit=100, after=None, include_total=False
         ).items
         assert current is not None
         assert current.annotation_data == changed_persistence_data.annotation_data
@@ -226,7 +228,7 @@ def test_update_appends_version_and_replaces_current_derived_values(
 
         def matching_ids(criteria: AnnotationFilter) -> list[UUID]:
             page = repository.list_active(
-                criteria, OwnershipScope(), limit=10, offset=0
+                criteria, OwnershipScope(), limit=10, after=None, include_total=False
             )
             return [record.annotation_id for record in page.items]
 
@@ -397,7 +399,7 @@ def test_soft_delete_hides_current_retains_history_and_clears_derived_values(
         assert repository.get(annotation_id) is None
         retained = repository.get(annotation_id, include_deleted=True)
         versions = repository.list_versions_page(
-            annotation_id, limit=100, offset=0
+            annotation_id, limit=100, after=None, include_total=False
         ).items
         assert retained is not None
         assert retained.status == AnnotationStatus.DELETED
@@ -409,7 +411,8 @@ def test_soft_delete_hides_current_retains_history_and_clears_derived_values(
             AnnotationFilter(references=("PMID:1",)),
             OwnershipScope(),
             limit=10,
-            offset=0,
+            after=None,
+            include_total=True,
         )
         assert found.total == 0
         assert repository.duplicate_peers(
@@ -504,8 +507,21 @@ def test_unit_of_work_rolls_back_without_explicit_commit(
         repository = unit_of_work.annotations
         assert repository.get(annotation_id, include_deleted=True) is None
         assert (
-            repository.list_versions_page(annotation_id, limit=100, offset=0).total == 0
+            repository.list_versions_page(
+                annotation_id, limit=100, after=None, include_total=True
+            ).total
+            == 0
         )
+
+
+def test_read_only_snapshot_must_start_before_the_first_query(
+    unit_of_work_factory: UnitOfWorkFactory,
+) -> None:
+    """A unit of work that has already queried cannot switch to a transaction snapshot."""
+    with unit_of_work_factory() as unit_of_work:
+        unit_of_work.annotations.get(uuid4())
+        with pytest.raises(RuntimeError):
+            unit_of_work.use_read_only_snapshot()
 
 
 def test_create_and_update_refuse_an_annotation_that_was_only_locked(

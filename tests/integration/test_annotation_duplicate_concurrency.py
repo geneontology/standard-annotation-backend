@@ -323,7 +323,7 @@ def test_same_record_update_race_rejects_the_stale_version(
         assert [
             version.version
             for version in repository.list_versions_page(
-                annotation_id, limit=100, offset=0
+                annotation_id, limit=100, after=None, include_total=False
             ).items
         ] == [
             1,
@@ -406,7 +406,9 @@ def test_patch_rejects_a_merge_based_on_a_different_version(
         current_version = current.current_version
         assigned_by = current.assigned_by
         versions = tuple(
-            repository.list_versions_page(annotation_id, limit=100, offset=0).items
+            repository.list_versions_page(
+                annotation_id, limit=100, after=None, include_total=False
+            ).items
         )
     assert current_version == 2
     assert assigned_by == "Concurrent"

@@ -87,7 +87,8 @@ def _findings(
             created_by=None,
             issue_type=None,
             limit=200,
-            offset=0,
+            after=None,
+            include_total=False,
         )
         return {
             record.annotation_id: [issue["type"] for issue in record.issues]
@@ -136,7 +137,8 @@ def test_only_annotations_with_issues_get_findings_and_counts_cover_all(
             created_by=None,
             issue_type="duplicate_annotation",
             limit=10,
-            offset=0,
+            after=None,
+            include_total=False,
         ).items
         assert {
             record.annotation_id: record.issues[0]["details"] for record in duplicates
@@ -200,7 +202,8 @@ def test_a_structurally_invalid_stored_annotation_is_a_structural_finding(
             created_by=None,
             issue_type="structural",
             limit=10,
-            offset=0,
+            after=None,
+            include_total=False,
         ).items
         assert finding.annotation_id == broken
         assert finding.issues[0]["location"][:2] == ["annotation", "evidence_type"]
@@ -398,6 +401,7 @@ def test_one_report_holds_structural_and_semantic_findings(
                 created_by=None,
                 issue_type=issue_type,
                 limit=10,
-                offset=0,
+                after=None,
+                include_total=False,
             )
             assert [finding.annotation_id for finding in page.items] == [annotation_id]

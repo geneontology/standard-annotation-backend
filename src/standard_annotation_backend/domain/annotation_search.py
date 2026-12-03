@@ -137,6 +137,7 @@ class AnnotationFilter:
         interacting_taxon_id: Taxon identifiers that must all be present.
         annotation_date: Annotation date to match.
         assigned_by: Assigning organization to match.
+        owning_group_id: Owning group identifier to match.
 
     Raises:
         ClosureTermRequiredError: If `ontology_class_id_closure` is supplied
@@ -154,6 +155,7 @@ class AnnotationFilter:
     interacting_taxon_id: tuple[str, ...] = ()
     annotation_date: date | None = None
     assigned_by: str | None = None
+    owning_group_id: str | None = None
 
     def __post_init__(self) -> None:
         if (

@@ -1,12 +1,14 @@
 """Test the public annotation API against PostgreSQL data."""
 
-from uuid import UUID
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
 from standard_annotation_backend.domain.annotations import Annotation
+from standard_annotation_backend.domain.pagination import CursorKind, encode_cursor
 
 VALID_ANNOTATION = {
     "db_object_id": "UniProtKB:P12345",
@@ -197,7 +199,9 @@ def test_mutation_rejects_malformed_preconditions_without_changing_state(
     assert current.status_code == status.HTTP_200_OK
     assert current.json() == created
     assert current.headers["etag"] == '"1"'
-    history = integration_api_client.get(f"{path}/versions")
+    history = integration_api_client.get(
+        f"{path}/versions", params={"include_total": "true"}
+    )
     assert history.status_code == status.HTTP_200_OK
     assert history.json()["total"] == 1
     assert [item["version"] for item in history.json()["items"]] == [1]
@@ -466,35 +470,115 @@ def test_version_history_remains_accessible_after_delete(
         params={"db_object_id": VALID_ANNOTATION["db_object_id"]},
     )
     assert current_collection.status_code == status.HTTP_200_OK
-    assert current_collection.json()["total"] == 0
+    assert current_collection.json()["items"] == []
 
     default_page = integration_api_client.get(f"/annotations/{annotation_id}/versions")
 
     first_page = integration_api_client.get(
         f"/annotations/{annotation_id}/versions",
-        params={"limit": 2, "offset": 0},
+        params={"limit": 2, "include_total": "true"},
     )
     second_page = integration_api_client.get(
         f"/annotations/{annotation_id}/versions",
-        params={"limit": 2, "offset": 2},
+        params={
+            "limit": 2,
+            "include_total": "true",
+            "cursor": first_page.json()["next_cursor"],
+        },
     )
 
     assert default_page.status_code == status.HTTP_200_OK
     assert default_page.json()["limit"] == 50
-    assert default_page.json()["offset"] == 0
+    assert default_page.json()["next_cursor"] is None
+    assert default_page.json()["total"] is None
     assert [item["version"] for item in default_page.json()["items"]] == [1, 2, 3]
     assert first_page.status_code == status.HTTP_200_OK
     assert "etag" not in first_page.headers
     assert first_page.json()["total"] == 3
     assert first_page.json()["limit"] == 2
-    assert first_page.json()["offset"] == 0
     assert [item["version"] for item in first_page.json()["items"]] == [1, 2]
     assert second_page.status_code == status.HTTP_200_OK
     assert second_page.json()["total"] == 3
     assert second_page.json()["limit"] == 2
-    assert second_page.json()["offset"] == 2
+    assert second_page.json()["next_cursor"] is None
     assert [item["version"] for item in second_page.json()["items"]] == [3]
     assert second_page.json()["items"][0]["is_deleted"] is True
+
+
+def _walk_versions(
+    client: TestClient, annotation_id: object, *, limit: int
+) -> list[list[int]]:
+    """Follow `next_cursor` through an annotation's history and return each page."""
+    path = f"/annotations/{annotation_id}/versions"
+    pages: list[list[int]] = []
+    params: dict[str, str | int] = {"limit": limit}
+    while True:
+        response = client.get(path, params=params)
+        assert response.status_code == status.HTTP_200_OK
+        body = response.json()
+        pages.append([item["version"] for item in body["items"]])
+        if body["next_cursor"] is None:
+            return pages
+        params = {"limit": limit, "cursor": body["next_cursor"]}
+
+
+def test_version_history_cursor_walk_returns_each_version_once(
+    integration_api_client: TestClient,
+) -> None:
+    """Following `next_cursor` returns every version once, oldest first.
+
+    A last page that holds exactly `limit` versions has no `next_cursor`.
+    """
+    created = _create_annotation(integration_api_client)
+    annotation_id = created["annotation_id"]
+    for version, assigned_by in enumerate(("MGI", "RGD", "ZFIN"), start=1):
+        patched = integration_api_client.patch(
+            f"/annotations/{annotation_id}",
+            headers={"If-Match": f'"{version}"'},
+            json={"assigned_by": assigned_by},
+        )
+        assert patched.status_code == status.HTTP_200_OK
+
+    exactly_full = _walk_versions(integration_api_client, annotation_id, limit=2)
+    partial = _walk_versions(integration_api_client, annotation_id, limit=3)
+
+    assert exactly_full == [[1, 2], [3, 4]]
+    assert partial == [[1, 2, 3], [4]]
+
+
+@pytest.mark.parametrize(
+    ("params", "expected_code"),
+    [
+        ({"offset": 0}, "unknown_query_parameter"),
+        (
+            {
+                "cursor": encode_cursor(
+                    CursorKind.ANNOTATIONS, (datetime.now(UTC), uuid4())
+                )
+            },
+            "invalid_cursor",
+        ),
+        (
+            {"cursor": encode_cursor(CursorKind.ANNOTATION_VERSIONS, (2**31,))},
+            "invalid_cursor",
+        ),
+        ({"cursor": "!!!"}, "invalid_cursor"),
+    ],
+)
+def test_version_history_rejects_offset_and_invalid_cursors(
+    integration_api_client: TestClient,
+    params: dict[str, str | int],
+    expected_code: str,
+) -> None:
+    """Version history rejects `offset` and cursors that are malformed or foreign."""
+    created = _create_annotation(integration_api_client)
+
+    response = integration_api_client.get(
+        f"/annotations/{created['annotation_id']}/versions", params=params
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["error"]["code"] == expected_code
 
 
 def test_exact_annotation_version_returns_the_saved_snapshot_without_etag(
@@ -566,14 +650,13 @@ def test_version_routes_distinguish_unknown_annotation_and_unknown_version(
     [
         {"limit": 0},
         {"limit": 201},
-        {"offset": -1},
     ],
 )
 def test_version_history_rejects_out_of_range_pagination(
     integration_api_client: TestClient,
     params: dict[str, int],
 ) -> None:
-    """Version history rejects limits outside 1 through 200 and negative offsets."""
+    """Version history rejects limits outside 1 through 200."""
     created = _create_annotation(integration_api_client)
 
     response = integration_api_client.get(

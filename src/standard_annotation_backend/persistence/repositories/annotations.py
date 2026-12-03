@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from itertools import batched
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, delete, exists, select, tuple_
+from sqlalchemy import ColumnElement, delete, exists, literal_column, select, tuple_
 from sqlalchemy.orm import Session
 
 from standard_annotation_backend.domain.annotation_search import (
@@ -24,6 +24,7 @@ from standard_annotation_backend.domain.annotations import (
     new_annotation_id,
 )
 from standard_annotation_backend.domain.duplicate_policy import DuplicateKey
+from standard_annotation_backend.domain.pagination import SortValue
 from standard_annotation_backend.persistence.annotation_data import (
     AnnotationPersistenceData,
     prepare_annotation_for_persistence,
@@ -140,6 +141,8 @@ def _criteria_conditions(
         conditions.append(AnnotationRecord.annotation_date == criteria.annotation_date)
     if criteria.assigned_by is not None:
         conditions.append(AnnotationRecord.assigned_by == criteria.assigned_by)
+    if criteria.owning_group_id is not None:
+        conditions.append(AnnotationRecord.owning_group_id == criteria.owning_group_id)
     conditions.extend(
         _multivalued_condition("references", value) for value in criteria.references
     )
@@ -317,18 +320,22 @@ class AnnotationRepository:
         self,
         annotation_id: UUID,
         *,
+        after: tuple[SortValue, ...] | None,
         limit: int,
-        offset: int,
+        include_total: bool,
     ) -> Page[AnnotationVersionRecord]:
         """List one page of an annotation's saved versions, oldest first.
 
         Args:
             annotation_id: Identifier of the annotation whose history is requested.
+            after: The `(version,)` of the last version on the previous page,
+                or `None` for the first page.
             limit: Maximum number of versions to return.
-            offset: Number of versions to skip.
+            include_total: Whether to count every saved version.
 
         Returns:
-            The selected version records and the total number of saved versions.
+            The selected version records, whether more follow, and the total
+            number of saved versions when requested.
         """
         statement = select(AnnotationVersionRecord).where(
             AnnotationVersionRecord.annotation_id == annotation_id
@@ -336,10 +343,10 @@ class AnnotationRepository:
         return load_page(
             self.session,
             statement,
-            record_type=AnnotationVersionRecord,
             order_by=(AnnotationVersionRecord.version,),
+            after=after,
             limit=limit,
-            offset=offset,
+            include_total=include_total,
         )
 
     def get_version(
@@ -363,39 +370,49 @@ class AnnotationRepository:
         criteria: AnnotationFilter,
         scope: OwnershipScope,
         *,
+        after: tuple[SortValue, ...] | None,
         limit: int,
-        offset: int,
+        include_total: bool,
         closure_snapshot_id: UUID | None = None,
     ) -> Page[AnnotationRecord]:
         """List active annotations that match every supplied criterion.
 
+        Annotations are ordered by creation time, then by ID.
+
         Args:
             criteria: Field values that matching annotations must have.
             scope: Ownership restrictions applied before pagination.
+            after: The `(created_at, annotation_id)` of the last annotation on
+                the previous page, or `None` for the first page.
             limit: Maximum number of annotations to return.
-            offset: Number of matching annotations to skip.
+            include_total: Whether to count every matching annotation.
             closure_snapshot_id: The GO snapshot that closure search reads;
                 required when `criteria` requests closure search.
 
         Returns:
-            The selected annotation records and total number of matches.
+            The selected annotation records, whether more follow, and the total
+            number of matches when requested.
 
         Raises:
             ValueError: If `criteria` requests closure search and
                 `closure_snapshot_id` is `None`.
         """
+        # The status is written as an SQL literal, not a bound parameter.
+        # PostgreSQL uses a partial index only when the plan knows the value,
+        # and a server-side prepared statement can switch to a generic plan
+        # that does not.
         statement = select(AnnotationRecord).where(
-            AnnotationRecord.status == AnnotationStatus.ACTIVE,
+            AnnotationRecord.status == literal_column("'active'"),
             *_ownership_conditions(scope),
             *_criteria_conditions(criteria, closure_snapshot_id),
         )
         return load_page(
             self.session,
             statement,
-            record_type=AnnotationRecord,
             order_by=(AnnotationRecord.created_at, AnnotationRecord.annotation_id),
+            after=after,
             limit=limit,
-            offset=offset,
+            include_total=include_total,
         )
 
     def list_active_after(

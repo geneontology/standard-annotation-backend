@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from seeding import insert_annotation
-from sqlalchemy import event, func, select, text
+from sqlalchemy import Engine, event, func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -16,9 +16,19 @@ from standard_annotation_backend.domain.annotations import (
     AnnotationOrigin,
     ChangeSource,
 )
+from standard_annotation_backend.domain.auth import (
+    AuthorizationRole,
+    AuthorizationScope,
+    RequestContext,
+)
 from standard_annotation_backend.domain.comments import (
     CommentNotFoundError,
     InvalidCommentError,
+)
+from standard_annotation_backend.domain.pagination import PageRequest
+from standard_annotation_backend.persistence.database import (
+    create_database_engine,
+    create_session_factory,
 )
 from standard_annotation_backend.persistence.locks import (
     acquire_global_annotation_write_lock,
@@ -31,7 +41,11 @@ from standard_annotation_backend.persistence.repositories import (
     AnnotationCommentRepository,
     AnnotationRepository,
 )
-from standard_annotation_backend.persistence.unit_of_work import SqlAlchemyUnitOfWork
+from standard_annotation_backend.persistence.unit_of_work import (
+    SqlAlchemyUnitOfWork,
+    create_unit_of_work_factory,
+)
+from standard_annotation_backend.services.comment_service import CommentService
 
 UnitOfWorkFactory = Callable[[], SqlAlchemyUnitOfWork]
 
@@ -70,6 +84,7 @@ def test_comment_page_total_and_items_share_one_database_snapshot(
 
     writer_calls = 0
     with unit_of_work_factory() as reader:
+        reader.use_read_only_snapshot()
 
         def insert_after_page_statement(
             _connection: object,
@@ -78,7 +93,9 @@ def test_comment_page_total_and_items_share_one_database_snapshot(
             *_args: object,
         ) -> None:
             nonlocal writer_calls
-            if "count(*) AS total" not in statement:
+            # Only the page query has a `LIMIT`. Committing right after it
+            # leaves the count as the only read that could see the new comment.
+            if writer_calls or "LIMIT" not in statement:
                 return
             writer_calls += 1
             with unit_of_work_factory() as writer:
@@ -94,7 +111,9 @@ def test_comment_page_total_and_items_share_one_database_snapshot(
             "after_cursor_execute",
             insert_after_page_statement,
         )
-        page = reader.comments.list(annotation_id, limit=10, offset=0)
+        page = reader.comments.list(
+            annotation_id, after=None, limit=10, include_total=True
+        )
         page_ids = [record.comment_id for record in page.items]
 
     assert writer_calls == 1
@@ -285,7 +304,7 @@ def test_comment_mutations_wait_for_the_global_annotation_write_lock(
         assert changed_body.endswith("after waiting")
 
 
-@pytest.mark.parametrize("operation", ["list", "edit", "delete"])
+@pytest.mark.parametrize("operation", ["edit", "delete"])
 def test_comment_access_waits_for_an_in_progress_parent_deletion(
     unit_of_work_factory: UnitOfWorkFactory,
     session_factory: sessionmaker[Session],
@@ -314,9 +333,7 @@ def test_comment_access_waits_for_an_in_progress_parent_deletion(
         repository = AnnotationCommentRepository(contender)
 
         with pytest.raises(DBAPIError, match="lock timeout"):
-            if operation == "list":
-                repository.list(annotation_id, limit=50, offset=0)
-            elif operation == "edit":
+            if operation == "edit":
                 repository.edit(
                     annotation_id,
                     comment_id,
@@ -327,10 +344,7 @@ def test_comment_access_waits_for_an_in_progress_parent_deletion(
         contender.rollback()
 
     with unit_of_work_factory() as unit_of_work:
-        if operation == "list":
-            page = unit_of_work.comments.list(annotation_id, limit=50, offset=0)
-            assert [record.comment_id for record in page.items] == [comment_id]
-        elif operation == "edit":
+        if operation == "edit":
             edited = unit_of_work.comments.edit(
                 annotation_id,
                 comment_id,
@@ -342,7 +356,72 @@ def test_comment_access_waits_for_an_in_progress_parent_deletion(
             assert deleted.deleted_at is not None
 
 
-@pytest.mark.parametrize("operation", ["list", "edit", "delete"])
+def test_comment_list_does_not_wait_for_an_uncommitted_parent_deletion(
+    unit_of_work_factory: UnitOfWorkFactory,
+    session_factory: sessionmaker[Session],
+    database_engine: Engine,
+    validated_annotation: Annotation,
+) -> None:
+    """Listing comments reads past an uncommitted parent deletion without waiting.
+
+    The list sees the annotation as it was before the deletion, so it returns
+    the comment instead of waiting for the deleting transaction to finish.
+    """
+    annotation_id = _create_annotation(unit_of_work_factory, validated_annotation)
+    with unit_of_work_factory() as unit_of_work:
+        comment = unit_of_work.comments.create(
+            annotation_id,
+            body="Original body",
+            created_by="reviewer",
+        )
+        unit_of_work.commit()
+        comment_id = comment.comment_id
+
+    # Every session of this engine gives up on a lock after 100 ms, so a list
+    # that waits for the deletion's row lock fails quickly. A later `-c` option
+    # overrides an earlier one.
+    options = database_engine.url.query.get("options", ())
+    if isinstance(options, str):
+        options = (options,)
+    impatient_url = database_engine.url.update_query_dict(
+        {"options": " ".join((*options, "-c lock_timeout=100ms"))}
+    )
+    impatient_engine = create_database_engine(
+        impatient_url.render_as_string(hide_password=False)
+    )
+    service = CommentService(
+        create_unit_of_work_factory(create_session_factory(impatient_engine))
+    )
+    context = RequestContext(
+        actor_id="reader",
+        token_id=uuid4(),
+        token_name="reader token",
+        role=AuthorizationRole.READ,
+        scope=AuthorizationScope.GLOBAL,
+        group_id=None,
+    )
+    try:
+        with session_factory() as holder:
+            AnnotationRepository(holder).soft_delete(
+                annotation_id,
+                expected_version=1,
+                actor_id="deleter",
+                change_source=ChangeSource.API,
+            )
+            page = service.list(
+                annotation_id,
+                context=context,
+                page=PageRequest(limit=50, include_total=True),
+            )
+            holder.rollback()
+    finally:
+        impatient_engine.dispose()
+
+    assert [listed.comment_id for listed in page.items] == [comment_id]
+    assert page.total == 1
+
+
+@pytest.mark.parametrize("operation", ["edit", "delete"])
 def test_comment_access_refreshes_a_parent_deleted_after_an_earlier_read(
     unit_of_work_factory: UnitOfWorkFactory,
     session_factory: sessionmaker[Session],
@@ -374,9 +453,7 @@ def test_comment_access_refreshes_a_parent_deleted_after_an_earlier_read(
 
         repository = AnnotationCommentRepository(contender)
         with pytest.raises(AnnotationDeletedError):
-            if operation == "list":
-                repository.list(annotation_id, limit=50, offset=0)
-            elif operation == "edit":
+            if operation == "edit":
                 repository.edit(
                     annotation_id,
                     comment_id,

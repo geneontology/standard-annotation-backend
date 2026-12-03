@@ -45,6 +45,7 @@ from standard_annotation_backend.domain.annotations import (
     StaleAnnotationVersionError,
 )
 from standard_annotation_backend.domain.auth import RequestContext
+from standard_annotation_backend.domain.pagination import InvalidCursorError
 from standard_annotation_backend.domain.semantic_validation.facts import (
     ReferenceDataUnavailableError,
 )
@@ -110,6 +111,7 @@ def _reject_unknown_query_parameters(request: Request) -> None:
         UnsupportedClosureFieldError,
         UnsupportedClosurePredicateError,
         OntologyUnavailableError,
+        InvalidCursorError,
         RequestValidationFailedError,
     ),
 )
@@ -121,7 +123,8 @@ def list_annotations(
     """Return active annotations that match every supplied filter.
 
     Repeating a list-valued query parameter requires every supplied value to be
-    present. Results have a stable order so clients can paginate with an offset.
+    present. Results are ordered by creation time, then by ID. To read the next
+    page, a client passes the response's `next_cursor` back as `cursor`.
 
     Args:
         service: Annotation operations for this request.
@@ -135,8 +138,7 @@ def list_annotations(
         service.list(
             context=context,
             criteria=query.to_filter(),
-            limit=query.limit,
-            offset=query.offset,
+            page=query.to_page_request(),
         )
     )
 
