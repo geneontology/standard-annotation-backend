@@ -795,6 +795,53 @@ class RetractedPublicationRecord(Base):
     pmid: Mapped[str] = mapped_column(Text, primary_key=True)
 
 
+_ACTIVE_FILTER_COLUMNS = (
+    "db_object_id",
+    "negation",
+    "relation",
+    "ontology_class_id",
+    "evidence_type",
+    "annotation_date",
+    "assigned_by",
+)
+_ACTIVE_ANNOTATION_INDEXES = (
+    Index(
+        "ix_annotation_active_order",
+        "created_at",
+        "annotation_id",
+        postgresql_where=text("status = 'active'"),
+    ),
+    Index(
+        "ix_annotation_active_group",
+        "owning_group_id",
+        "created_at",
+        "annotation_id",
+        postgresql_where=text("status = 'active'"),
+    ),
+    *(
+        Index(
+            f"ix_annotation_active_{column}",
+            column,
+            "created_at",
+            "annotation_id",
+            postgresql_where=text("status = 'active'"),
+        )
+        for column in _ACTIVE_FILTER_COLUMNS
+    ),
+    *(
+        Index(
+            f"ix_annotation_active_group_{column}",
+            "owning_group_id",
+            column,
+            "created_at",
+            "annotation_id",
+            postgresql_where=text("status = 'active'"),
+        )
+        for column in _ACTIVE_FILTER_COLUMNS
+    ),
+)
+
+
 class AnnotationRecord(Base):
     """Store the current searchable form of an annotation."""
 
@@ -818,13 +865,7 @@ class AnnotationRecord(Base):
         Index("ix_annotation_owning_group_id", "owning_group_id"),
         Index("ix_annotation_record_origin", "record_origin"),
         Index("ix_annotation_source_import_job_id", "source_import_job_id"),
-        Index("ix_annotation_db_object_id", "db_object_id"),
-        Index("ix_annotation_negation", "negation"),
-        Index("ix_annotation_relation", "relation"),
-        Index("ix_annotation_ontology_class_id", "ontology_class_id"),
-        Index("ix_annotation_evidence_type", "evidence_type"),
-        Index("ix_annotation_annotation_date", "annotation_date"),
-        Index("ix_annotation_assigned_by", "assigned_by"),
+        *_ACTIVE_ANNOTATION_INDEXES,
     )
 
     annotation_id: Mapped[UUID] = mapped_column(

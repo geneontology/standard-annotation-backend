@@ -84,14 +84,14 @@ def test_create_read_preview_and_accept(integration_api_client: TestClient) -> N
     assert proposal["annotation_payload"] == ANNOTATION
     assert proposal["preview"] is None
     assert client.get(path).json() == proposal
-    assert client.get("/annotations").json()["total"] == 0
+    assert client.get("/annotations").json()["items"] == []
 
     preview = client.post(f"{path}/preview")
     assert preview.status_code == status.HTTP_200_OK
     assert preview.json()["can_accept"] is True
     assert preview.json()["validation_errors"] == []
     assert client.get(path).json()["preview"] == preview.json()
-    assert client.get("/annotations").json()["total"] == 0
+    assert client.get("/annotations").json()["items"] == []
 
     accepted = client.post(f"{path}/accept", json={"review_reason": "Verified"})
     assert accepted.status_code == status.HTTP_200_OK
@@ -164,7 +164,7 @@ def test_terminal_proposal_rejects_review(
     response = client.post(f"{path}/{action}", json={"review_reason": "Again"})
     assert response.status_code == status.HTTP_409_CONFLICT
     assert response.json()["error"]["code"] == "change_set_not_proposed"
-    assert client.get("/annotations").json()["total"] == 0
+    assert client.get("/annotations").json()["items"] == []
 
 
 @pytest.mark.parametrize("action", [None, "preview", "accept", "reject"])

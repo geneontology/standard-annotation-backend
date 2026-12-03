@@ -53,6 +53,16 @@ def test_comment_openapi_documents_routes_models_and_errors(
         assert "`annotation_not_found`" in description
         assert "`comment_not_found`" in description
 
+    list_errors = collection["get"]["responses"]["422"]["description"]
+    assert "`invalid_cursor`" in list_errors
+    assert "`unknown_query_parameter`" in list_errors
+    assert "`request_validation_error`" in list_errors
+    assert {
+        parameter["name"]
+        for parameter in collection["get"]["parameters"]
+        if parameter["in"] == "query"
+    } == {"limit", "cursor", "include_total"}
+
     request_schema = schema["components"]["schemas"]["AnnotationCommentRequest"]
     assert request_schema["required"] == ["body"]
     assert set(request_schema["properties"]) == {"body"}

@@ -411,7 +411,9 @@ def test_direct_update_makes_waiting_acceptance_stale_without_overwriting(
         assert current.assigned_by == "WB"
         versions = (
             AnnotationRepository(session)
-            .list_versions_page(created.annotation_id, limit=100, offset=0)
+            .list_versions_page(
+                created.annotation_id, limit=100, after=None, include_total=False
+            )
             .items
         )
         assert [version.version for version in versions] == [1, 2]

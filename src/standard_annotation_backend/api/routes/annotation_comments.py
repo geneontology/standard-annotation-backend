@@ -3,13 +3,12 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Response, status
+from fastapi import APIRouter, Body, Depends, Query, Response, status
 
 from standard_annotation_backend.api.dependencies import (
-    PageLimit,
-    PageOffset,
     get_authenticated_context,
     get_comment_service,
+    only_query_parameters,
 )
 from standard_annotation_backend.api.errors import (
     BEARER_ERRORS,
@@ -24,10 +23,15 @@ from standard_annotation_backend.api.models import (
     AnnotationCommentPageResponse,
     AnnotationCommentRequest,
     AnnotationCommentResource,
+    PageQuery,
+)
+from standard_annotation_backend.domain.annotation_search import (
+    UnknownQueryParameterError,
 )
 from standard_annotation_backend.domain.annotations import AnnotationNotFoundError
 from standard_annotation_backend.domain.auth import RequestContext
 from standard_annotation_backend.domain.comments import CommentNotFoundError
+from standard_annotation_backend.domain.pagination import InvalidCursorError
 from standard_annotation_backend.services.comment_service import CommentService
 
 router = APIRouter(
@@ -42,22 +46,32 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=AnnotationCommentPageResponse)
+@router.get(
+    "",
+    response_model=AnnotationCommentPageResponse,
+    dependencies=[Depends(only_query_parameters(PageQuery))],
+    # Route-level entries replace the router's entries for the same status, so
+    # the request-validation error is listed again here.
+    responses=error_responses(
+        UnknownQueryParameterError, InvalidCursorError, RequestValidationFailedError
+    ),
+)
 def list_annotation_comments(
     annotation_id: UUID,
     service: Annotated[CommentService, Depends(get_comment_service)],
     context: Annotated[RequestContext, Depends(get_authenticated_context)],
-    limit: PageLimit = 50,
-    offset: PageOffset = 0,
+    query: Annotated[PageQuery, Query()],
 ) -> AnnotationCommentPageResponse:
-    """Return visible comments for an accessible annotation.
+    """Return visible comments for an accessible annotation, oldest first.
+
+    To read the next page, a client passes the response's `next_cursor` back
+    as `cursor`.
 
     Args:
         annotation_id: Identifier of the annotation whose comments are requested.
         service: Comment operations for this request.
         context: Authenticated identity and ownership scope for this read.
-        limit: Maximum number of comments to return.
-        offset: Number of visible comments to skip.
+        query: Pagination parameters.
 
     Returns:
         The requested comments and pagination information.
@@ -66,8 +80,7 @@ def list_annotation_comments(
         service.list(
             annotation_id,
             context=context,
-            limit=limit,
-            offset=offset,
+            page=query.to_page_request(),
         )
     )
 

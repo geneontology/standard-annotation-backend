@@ -272,6 +272,7 @@ def test_closure_filter_combines_descendants_with_other_filters(
         params={
             "ontology_class_id": "GO:1",
             "ontology_class_id_closure": "rdfs:subClassOf",
+            "include_total": "true",
         },
     )
     combined_response = integration_api_client.get(
@@ -281,6 +282,7 @@ def test_closure_filter_combines_descendants_with_other_filters(
             "ontology_class_id_closure": "rdfs:subClassOf",
             "assigned_by": "MGI",
             "limit": 1,
+            "include_total": "true",
         },
     )
     isolated_response = integration_api_client.get(
@@ -288,6 +290,7 @@ def test_closure_filter_combines_descendants_with_other_filters(
         params={
             "ontology_class_id": "GO:1",
             "ontology_class_id_closure": "BFO:0000050",
+            "include_total": "true",
         },
     )
 

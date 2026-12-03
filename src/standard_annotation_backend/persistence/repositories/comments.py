@@ -15,6 +15,7 @@ from standard_annotation_backend.domain.comments import (
     CommentNotFoundError,
     InvalidCommentError,
 )
+from standard_annotation_backend.domain.pagination import SortValue
 from standard_annotation_backend.persistence.locks import (
     acquire_global_annotation_write_lock,
 )
@@ -68,26 +69,28 @@ class AnnotationCommentRepository:
         self,
         annotation_id: UUID,
         *,
+        after: tuple[SortValue, ...] | None,
         limit: int,
-        offset: int,
+        include_total: bool,
     ) -> Page[AnnotationCommentRecord]:
         """List one page of active comments attached to an annotation.
 
-        Deleted comments are excluded.
+        Deleted comments are excluded. Comments are ordered by creation time,
+        then by ID. Nothing is locked, so a list never waits for a writer. The
+        annotation's status is not checked here. The caller checks that the
+        annotation is active, in the same transaction snapshot as this read.
 
         Args:
             annotation_id: Identifier of the annotation to list comments for.
+            after: The `(created_at, comment_id)` of the last comment on the
+                previous page, or `None` for the first page.
             limit: Maximum number of comments to return.
-            offset: Number of matching comments to skip.
+            include_total: Whether to count every matching comment.
 
         Returns:
-            Selected comments and the total number of matches.
-
-        Raises:
-            AnnotationNotFoundError: If the annotation does not exist.
-            AnnotationDeletedError: If the annotation has been deleted.
+            Selected comments, whether more follow, and the total number of
+            matches when requested.
         """
-        self._lock_active_annotation_for_comment(annotation_id)
         statement = select(AnnotationCommentRecord).where(
             AnnotationCommentRecord.annotation_id == annotation_id,
             AnnotationCommentRecord.deleted_at.is_(None),
@@ -95,13 +98,13 @@ class AnnotationCommentRepository:
         return load_page(
             self.session,
             statement,
-            record_type=AnnotationCommentRecord,
             order_by=(
                 AnnotationCommentRecord.created_at,
                 AnnotationCommentRecord.comment_id,
             ),
+            after=after,
             limit=limit,
-            offset=offset,
+            include_total=include_total,
         )
 
     def create(

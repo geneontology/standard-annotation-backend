@@ -374,11 +374,19 @@ DELETE /annotations/{annotation_id}/comments/{comment_id}
   Soft-delete an existing comment
 ```
 
-Pagination should be used for "list" endpoints. The initial annotation list API should
-support structured filtering across the modeled Standard Annotation fields, except
-annotation extensions and annotation properties. Scalar fields should be stored directly
-in indexed PostgreSQL columns. Values from multivalued filterable fields can be stored
-individually in child tables so that filtering does not depend on JSONB scans.
+List endpoints return results one page at a time. Each list has a fixed order. As a
+result, walking through the pages returns each result that exists for the whole walk
+exactly once. A page holds at most `limit` items. Its `next_cursor` is null when no more
+items follow. To read the next page, a client passes `next_cursor` back as the `cursor`
+parameter. Cursors are opaque. Clients must not build or parse them. A page includes the
+exact `total` only when the request sets `include_total=true`. Counting a large result is
+slow.
+
+The initial annotation list API should support structured filtering across the modeled
+Standard Annotation fields, except annotation extensions and annotation properties.
+Scalar fields should be stored directly in indexed PostgreSQL columns. Values from
+multivalued filterable fields can be stored individually in child tables so that
+filtering does not depend on JSONB scans.
 
 Ontology-valued fields should support both direct filtering and closure-based filtering.
 A direct filter such as:
@@ -568,6 +576,12 @@ for activation. `READ COMMITTED` ensures that a transaction which waited for a l
 the preceding transaction's commit when it performs those reads. The checks, annotation
 and version writes, duplicate lookup changes, and audit recording must then commit or
 roll back together; the advisory locks are released when the transaction ends.
+
+List reads run in a PostgreSQL `REPEATABLE READ READ ONLY` transaction. Every query in
+that transaction reads the same transaction snapshot. As a result, a page and its total
+always agree. A transaction snapshot is PostgreSQL's view of the data committed when the
+transaction's first query ran. It is unrelated to the stored reference data snapshots.
+List reads take no row locks. That way, they never wait for writers.
 
 ## Authentication, Authorization, and Audit
 

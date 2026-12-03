@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from types import TracebackType
 
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -75,6 +76,36 @@ class SqlAlchemyUnitOfWork:
         self.qc_reports = QcReportRepository(self._session)
         self.validation_facts = ValidationFactsRepository(self._session)
         return self
+
+    def use_read_only_snapshot(self) -> None:
+        """Make every read in this unit of work see the same committed data.
+
+        The transaction becomes `REPEATABLE READ` and `READ ONLY`. At its first
+        query, PostgreSQL takes a transaction snapshot. A transaction snapshot
+        is the set of changes that were committed at that moment. Every later
+        query in the transaction reads the same transaction snapshot. That way,
+        a list's total and its page agree even when another transaction commits
+        between them. This is unrelated to the stored reference-data snapshots
+        that `SnapshotRepository` manages. A read-only transaction cannot
+        write or take row locks, and it never waits for a writer.
+
+        The setting lasts only for the current transaction. A pooled connection
+        returns to the engine's `READ COMMITTED` level afterwards.
+
+        Raises:
+            RuntimeError: If the unit of work is not inside a context block, or
+                if its transaction has already started. PostgreSQL cannot
+                change the isolation level after the first query.
+        """
+        session = self._require_session()
+        if session.in_transaction():
+            raise RuntimeError(
+                "a read-only transaction snapshot must be requested before the "
+                "first query"
+            )
+        session.execute(
+            text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        )
 
     def commit(self) -> None:
         """Commit the current transaction.

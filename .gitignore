@@ -133,3 +133,6 @@ cython_debug/
 deploy/terraform/**/.terraform/
 deploy/terraform/**/*.tfplan
 deploy/terraform/**/terraform.tfvars
+
+# Docker files
+docker-compose.override.yml

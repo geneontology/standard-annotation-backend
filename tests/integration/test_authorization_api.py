@@ -219,6 +219,43 @@ def _snapshot(factory: sessionmaker[Session]) -> tuple[object, ...]:
 
 
 @pytest.mark.parametrize("role,scope", ROLE_SCOPES)
+def test_owning_group_filter_combines_with_scope(
+    bearer_client: TestClient,
+    unit_of_work_factory: UnitOfWorkFactory,
+    writable_annotation: Annotation,
+    role: str,
+    scope: str,
+) -> None:
+    """The owning group filter narrows results within the caller's scope."""
+    resources = _seed(unit_of_work_factory, writable_annotation, role, scope)
+    own_group = {
+        "self": ["own", "own2"],
+        "group": ["other", "own", "own2"],
+        "global": ["other", "own", "own2"],
+    }[scope]
+    response = bearer_client.get(
+        "/annotations?owning_group_id=MGI&include_total=true", headers=_headers()
+    )
+    assert response.status_code == status.HTTP_200_OK
+    assert [item["annotation_id"] for item in response.json()["items"]] == [
+        str(resources.annotations[name]) for name in own_group
+    ]
+    assert response.json()["total"] == len(own_group)
+    foreign = bearer_client.get(
+        "/annotations?owning_group_id=RGD&include_total=true", headers=_headers()
+    )
+    assert foreign.status_code == status.HTTP_200_OK
+    if scope == "global":
+        assert [item["annotation_id"] for item in foreign.json()["items"]] == [
+            str(resources.annotations["foreign"])
+        ]
+        assert foreign.json()["total"] == 1
+    else:
+        assert foreign.json()["items"] == []
+        assert foreign.json()["total"] == 0
+
+
+@pytest.mark.parametrize("role,scope", ROLE_SCOPES)
 def test_reads_and_pagination_follow_creator_and_group_before_counting(
     bearer_client: TestClient,
     unit_of_work_factory: UnitOfWorkFactory,
@@ -233,18 +270,29 @@ def test_reads_and_pagination_follow_creator_and_group_before_counting(
         "group": ["other", "own", "own2"],
         "global": ["foreign", "other", "own", "own2"],
     }[scope]
-    response = bearer_client.get("/annotations?limit=1&offset=1", headers=_headers())
+    response = bearer_client.get(
+        "/annotations?limit=1&include_total=true", headers=_headers()
+    )
     assert response.status_code == status.HTTP_200_OK
     assert response.json()["total"] == len(visible)
-    assert [item["annotation_id"] for item in response.json()["items"]] == [
+    pages = [response.json()]
+    while pages[-1]["next_cursor"] is not None:
+        pages.append(
+            bearer_client.get(
+                "/annotations",
+                params={"limit": 1, "cursor": pages[-1]["next_cursor"]},
+                headers=_headers(),
+            ).json()
+        )
+    assert [item["annotation_id"] for item in pages[1]["items"]] == [
         str(resources.annotations[visible[1]])
     ]
-    empty_page = bearer_client.get(
-        "/annotations?limit=1&offset=99", headers=_headers()
-    ).json()
-    assert empty_page["items"] == [] and empty_page["total"] == len(visible)
+    assert [item["annotation_id"] for page in pages for item in page["items"]] == [
+        str(resources.annotations[name]) for name in visible
+    ]
     filtered = bearer_client.get(
-        "/annotations?db_object_id=UniProtKB:foreign", headers=_headers()
+        "/annotations?db_object_id=UniProtKB:foreign&include_total=true",
+        headers=_headers(),
     ).json()
     assert filtered["total"] == (1 if scope == "global" else 0)
     for name in ("own", "other", "foreign"):

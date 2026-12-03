@@ -11,6 +11,7 @@ from standard_annotation_backend.domain.auth import (
     authorize_role,
 )
 from standard_annotation_backend.domain.comments import CommentNotFoundError
+from standard_annotation_backend.domain.pagination import CursorKind, PageRequest
 from standard_annotation_backend.persistence.models import AnnotationCommentRecord
 from standard_annotation_backend.persistence.repositories import (
     AuditRepository,
@@ -110,39 +111,50 @@ class CommentService:
         annotation_id: UUID,
         *,
         context: RequestContext,
-        limit: int,
-        offset: int,
+        page: PageRequest,
     ) -> ResultPage[AnnotationComment]:
         """List visible comments after authorizing access to the annotation.
+
+        Comments are ordered by creation time, then by ID.
 
         Args:
             annotation_id: Identifier of the annotation being discussed.
             context: Authenticated actor and selected authorization.
-            limit: Maximum number of comments to return.
-            offset: Number of visible comments to skip.
+            page: The page size, the cursor to continue from, and whether to
+                count every visible comment.
 
         Returns:
-            Requested page and total visible comment count.
+            Requested page, and the visible comment count when requested.
 
         Raises:
-            AnnotationNotFoundError: If the annotation is absent or inaccessible.
-            AnnotationDeletedError: If the annotation is deleted concurrently.
+            InvalidCursorError: If the cursor is not one this list returned.
+            AnnotationNotFoundError: If the annotation is absent, deleted, or
+                inaccessible.
         """
         authorize_role(context, PermissionAction.ANNOTATION_READ)
+        after = page.after(CursorKind.ANNOTATION_COMMENTS)
         with self._unit_of_work_factory() as unit_of_work:
+            # The annotation check and the page read one transaction
+            # snapshot, so the comments listed belong to an annotation that
+            # was active then.
+            unit_of_work.use_read_only_snapshot()
             load_authorized_annotation(
                 unit_of_work.annotations,
                 context,
                 PermissionAction.ANNOTATION_READ,
                 annotation_id,
             )
-            page = unit_of_work.comments.list(
+            records = unit_of_work.comments.list(
                 annotation_id,
-                limit=limit,
-                offset=offset,
+                after=after,
+                limit=page.limit,
+                include_total=page.include_total,
             )
             return ResultPage.from_page(
-                page, _annotation_comment, limit=limit, offset=offset
+                records,
+                _annotation_comment,
+                limit=page.limit,
+                kind=CursorKind.ANNOTATION_COMMENTS,
             )
 
     def edit(

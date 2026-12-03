@@ -27,6 +27,7 @@ from standard_annotation_backend.domain.ontology import (
     GO_ONTOLOGY_KEY,
     OntologyCatalog,
 )
+from standard_annotation_backend.domain.pagination import CursorKind, PageRequest
 from standard_annotation_backend.domain.snapshots import SnapshotKind
 from standard_annotation_backend.persistence.models import (
     AnnotationRecord,
@@ -299,24 +300,24 @@ class AnnotationService:
         *,
         context: RequestContext,
         criteria: AnnotationFilter,
-        limit: int = 50,
-        offset: int = 0,
+        page: PageRequest,
     ) -> ResultPage[CurrentAnnotation]:
         """Find active annotations whose stored fields match every supplied filter.
 
-        Results are limited to the caller's ownership scope and use a stable order
-        so offset pagination is repeatable.
+        Results are limited to the caller's ownership scope. They are ordered by
+        creation time, then by ID, so a cursor walk returns each annotation once.
 
         Args:
             context: Authenticated identity and ownership scope for the query.
             criteria: Field values that matching annotations must have.
-            limit: Maximum number of annotations to return.
-            offset: Number of matching annotations to skip.
+            page: The page size, the cursor to continue from, and whether to
+                count every match.
 
         Returns:
             The requested annotations and pagination information.
 
         Raises:
+            InvalidCursorError: If the cursor is not one this list returned.
             OntologyUnavailableError: If closure search is requested while no GO
                 ontology is active.
             UnsupportedClosurePredicateError: If the closure predicate is not
@@ -324,10 +325,16 @@ class AnnotationService:
         """
         authorize_role(context, PermissionAction.ANNOTATION_READ)
         scope = ownership_scope(context)
+        after = page.after(CursorKind.ANNOTATIONS)
         with self._unit_of_work_factory() as unit_of_work:
+            unit_of_work.use_read_only_snapshot()
             closure_snapshot_id: UUID | None = None
             if criteria.ontology_class_id_closure is not None:
-                go = unit_of_work.snapshots.lock_active(
+                # No lock against pruning is needed. Pruning deletes closure
+                # rows rather than dropping tables. This transaction's
+                # PostgreSQL transaction snapshot keeps seeing them even if a
+                # refresh job prunes them while the search runs.
+                go = unit_of_work.snapshots.active(
                     SnapshotKind.ONTOLOGY, GO_ONTOLOGY_KEY
                 )
                 if go is None:
@@ -340,15 +347,19 @@ class AnnotationService:
                 ):
                     raise UnsupportedClosurePredicateError("ontology_class_id_closure")
                 closure_snapshot_id = go.snapshot_id
-            page = unit_of_work.annotations.list_active(
+            records = unit_of_work.annotations.list_active(
                 criteria,
                 scope,
-                limit=limit,
-                offset=offset,
+                after=after,
+                limit=page.limit,
+                include_total=page.include_total,
                 closure_snapshot_id=closure_snapshot_id,
             )
             result = ResultPage.from_page(
-                page, _current_annotation, limit=limit, offset=offset
+                records,
+                _current_annotation,
+                limit=page.limit,
+                kind=CursorKind.ANNOTATIONS,
             )
         return result
 
@@ -357,8 +368,7 @@ class AnnotationService:
         annotation_id: UUID,
         *,
         context: RequestContext,
-        limit: int = 50,
-        offset: int = 0,
+        page: PageRequest,
     ) -> ResultPage[AnnotationVersion]:
         """Return saved versions of an annotation from oldest to newest.
 
@@ -367,18 +377,21 @@ class AnnotationService:
         Args:
             annotation_id: Identifier of the annotation whose history is requested.
             context: Authenticated identity and current annotation ownership scope.
-            limit: Maximum number of versions to return.
-            offset: Number of versions to skip.
+            page: The page size, the cursor to continue from, and whether to
+                count every version.
 
         Returns:
             The requested versions and pagination information.
 
         Raises:
+            InvalidCursorError: If the cursor is not one this list returned.
             AnnotationNotFoundError: If the annotation does not exist or is
                 outside the selected ownership scope.
         """
         authorize_role(context, PermissionAction.ANNOTATION_READ)
+        after = page.after(CursorKind.ANNOTATION_VERSIONS)
         with self._unit_of_work_factory() as unit_of_work:
+            unit_of_work.use_read_only_snapshot()
             load_authorized_annotation(
                 unit_of_work.annotations,
                 context,
@@ -386,13 +399,17 @@ class AnnotationService:
                 annotation_id,
                 include_deleted=True,
             )
-            page = unit_of_work.annotations.list_versions_page(
+            records = unit_of_work.annotations.list_versions_page(
                 annotation_id,
-                limit=limit,
-                offset=offset,
+                after=after,
+                limit=page.limit,
+                include_total=page.include_total,
             )
             result = ResultPage.from_page(
-                page, _annotation_version, limit=limit, offset=offset
+                records,
+                _annotation_version,
+                limit=page.limit,
+                kind=CursorKind.ANNOTATION_VERSIONS,
             )
         return result
 

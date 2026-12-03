@@ -80,10 +80,61 @@ def test_annotation_openapi_documents_routes_models_and_filters(
         "interacting_taxon_id",
         "annotation_date",
         "assigned_by",
+        "owning_group_id",
         "limit",
-        "offset",
+        "cursor",
+        "include_total",
     }
     assert all(parameter["in"] == "query" for parameter in collection_parameters)
+    version_parameters = paths["/annotations/{annotation_id}/versions"]["get"][
+        "parameters"
+    ]
+    assert {
+        parameter["name"]
+        for parameter in version_parameters
+        if parameter["in"] == "query"
+    } == {"limit", "cursor", "include_total"}
+
+
+@pytest.mark.parametrize(
+    ("path", "codes"),
+    [
+        ("/annotations", {"invalid_cursor", "unknown_query_parameter"}),
+        (
+            "/annotations/{annotation_id}/versions",
+            {"invalid_cursor", "unknown_query_parameter", "request_validation_error"},
+        ),
+    ],
+)
+def test_annotation_list_routes_document_page_errors(
+    client: TestClient, path: str, codes: set[str]
+) -> None:
+    """Annotation list routes document the invalid input a page request can cause."""
+    description = client.get("/openapi.json").json()["paths"][path]["get"]["responses"][
+        str(status.HTTP_422_UNPROCESSABLE_CONTENT)
+    ]["description"]
+
+    assert all(f"`{code}`" in description for code in codes)
+
+
+def test_every_page_response_has_cursor_page_fields(client: TestClient) -> None:
+    """Every list response has the same page fields, so clients page them alike."""
+    schemas = client.get("/openapi.json").json()["components"]["schemas"]
+    pages = {
+        name: schema
+        for name, schema in schemas.items()
+        if name.endswith("PageResponse")
+    }
+
+    assert set(pages) == {
+        "AnnotationPageResponse",
+        "AnnotationVersionPageResponse",
+        "AnnotationCommentPageResponse",
+        "QcFindingPageResponse",
+        "QcReportPageResponse",
+    }
+    for schema in pages.values():
+        assert set(schema["properties"]) == {"items", "limit", "next_cursor", "total"}
 
 
 def test_annotation_patch_request_accepts_every_annotation_field(

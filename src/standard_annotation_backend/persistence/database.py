@@ -12,8 +12,10 @@ def create_database_engine(database_url: str) -> Engine:
         database_url: SQLAlchemy URL for the database.
 
     Returns:
-        An engine that checks pooled connections before use and runs transactions
-        with PostgreSQL's `READ COMMITTED` isolation level.
+        An engine that checks pooled connections before use. Its transactions
+        use PostgreSQL's `READ COMMITTED` isolation level by default. List reads
+        switch their own transaction to `REPEATABLE READ READ ONLY` through
+        `SqlAlchemyUnitOfWork.use_read_only_snapshot`.
     """
     return create_engine(
         database_url,

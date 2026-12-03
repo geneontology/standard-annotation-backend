@@ -29,6 +29,7 @@ from standard_annotation_backend.domain.jobs import (
     scan_groups,
 )
 from standard_annotation_backend.domain.ontology import OntologyCatalog
+from standard_annotation_backend.domain.pagination import CursorKind, PageRequest
 from standard_annotation_backend.domain.qc_reports import (
     STORED_QC_REPORT_RESULT,
     STORED_VALIDATION_ISSUE,
@@ -316,32 +317,39 @@ class QcReportService:
         context: AuthorizationContext,
         *,
         status: JobStatus | None,
-        limit: int,
-        offset: int,
+        page: PageRequest,
     ) -> ResultPage[QcReportListing]:
         """Return one page of the reports covering the caller's group, newest first.
 
         A global reader sees every report. Other readers see all-groups reports
-        and their own group's reports.
+        and their own group's reports. Reports created at the same moment are
+        listed larger job ID first.
 
         Raises:
+            InvalidCursorError: If the cursor is not one this list returned.
             PermissionDeniedError: If the caller's authorization cannot read
                 reports.
         """
         authorize_role(context, PermissionAction.QC_REPORT_READ)
         group = ownership_scope(context).owning_group_id
+        after = page.after(CursorKind.QC_REPORTS)
         with self._unit_of_work_factory() as unit_of_work:
-            page = unit_of_work.qc_reports.list_reports(
-                covering_group=group, status=status, limit=limit, offset=offset
+            unit_of_work.use_read_only_snapshot()
+            records = unit_of_work.qc_reports.list_reports(
+                covering_group=group,
+                status=status,
+                after=after,
+                limit=page.limit,
+                include_total=page.include_total,
             )
             superseded = unit_of_work.qc_reports.superseded(
-                [record.job_id for record in page.items]
+                [record.job_id for record in records.items]
             )
             return ResultPage.from_page(
-                page,
+                records,
                 lambda record: _listing(record, superseded),
-                limit=limit,
-                offset=offset,
+                limit=page.limit,
+                kind=CursorKind.QC_REPORTS,
             )
 
     def summary(
@@ -385,8 +393,7 @@ class QcReportService:
         *,
         issue_type: str | None,
         owning_group_id: str | None,
-        limit: int,
-        offset: int,
+        page: PageRequest,
     ) -> ResultPage[QcFinding]:
         """Return one page of a report's findings within the caller's ownership scope.
 
@@ -400,10 +407,11 @@ class QcReportService:
             report_id: The report.
             issue_type: Only findings with an issue of this type, if given.
             owning_group_id: Only this group's findings, if given.
-            limit: The most findings to return.
-            offset: The number of findings to skip.
+            page: The page size, the cursor to continue from, and whether to
+                count every finding.
 
         Raises:
+            InvalidCursorError: If the cursor is not one this list returned.
             QcReportNotFoundError: If `report_id` names no QC report.
             QcReportNotCompletedError: If the report has not succeeded.
             QcReportFindingsExpiredError: If a newer report of the same scope
@@ -413,7 +421,9 @@ class QcReportService:
         """
         authorize_role(context, PermissionAction.QC_REPORT_READ)
         scope = ownership_scope(context)
+        after = page.after(CursorKind.QC_FINDINGS)
         with self._unit_of_work_factory() as unit_of_work:
+            unit_of_work.use_read_only_snapshot()
             job = _report(unit_of_work, report_id)
             if job.status is not JobStatus.SUCCEEDED or job.completed_at is None:
                 raise QcReportNotCompletedError(report_id)
@@ -422,26 +432,36 @@ class QcReportService:
                 scope.owning_group_id,
             ):
                 # A filter for a group outside the caller's scope matches nothing.
-                page = None
+                records = None
             else:
-                page = unit_of_work.qc_reports.findings_page(
+                records = unit_of_work.qc_reports.findings_page(
                     report_id,
                     owning_group_id=scope.owning_group_id or owning_group_id,
                     created_by=scope.created_by,
                     issue_type=issue_type,
-                    limit=limit,
-                    offset=offset,
+                    after=after,
+                    limit=page.limit,
+                    include_total=page.include_total,
                 )
-            # Checked after reading: a newer report deletes these findings and
-            # records its success in one commit, so a page that missed them is
-            # always followed by a check that sees the newer report.
+            # A newer report deletes these findings and records its success in
+            # one commit. The page and this check read one transaction
+            # snapshot. If that commit came before the transaction snapshot,
+            # the page misses the findings and this check sees the newer
+            # report. If it came after, neither read sees it.
             if unit_of_work.qc_reports.has_newer_report(
                 report_id, dict(job.parameters), job.completed_at
             ):
                 raise QcReportFindingsExpiredError(report_id)
-            if page is None:
-                return ResultPage(items=(), total=0, limit=limit, offset=offset)
-            return ResultPage.from_page(page, _finding, limit=limit, offset=offset)
+            if records is None:
+                return ResultPage.empty(
+                    limit=page.limit, include_total=page.include_total
+                )
+            return ResultPage.from_page(
+                records,
+                _finding,
+                limit=page.limit,
+                kind=CursorKind.QC_FINDINGS,
+            )
 
 
 def _report(unit_of_work: SqlAlchemyUnitOfWork, report_id: UUID) -> Job:

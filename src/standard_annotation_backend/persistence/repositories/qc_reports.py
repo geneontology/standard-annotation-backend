@@ -24,6 +24,7 @@ from standard_annotation_backend.domain.jobs import (
     JobType,
     scan_group_parameters,
 )
+from standard_annotation_backend.domain.pagination import SortValue
 from standard_annotation_backend.domain.qc_reports import (
     ISSUE_TYPES,
     STORED_VALIDATION_ISSUE,
@@ -216,17 +217,22 @@ class QcReportRepository:
         *,
         covering_group: str | None,
         status: JobStatus | None,
+        after: tuple[SortValue, ...] | None,
         limit: int,
-        offset: int,
+        include_total: bool,
     ) -> Page[JobRecord]:
         """Return one page of QC reports, newest first.
+
+        Reports are ordered by creation time, then by job ID, both descending.
 
         Args:
             covering_group: Only reports of all groups or of this group, if
                 given; otherwise every report.
             status: Only reports in this state, if given.
+            after: The `(created_at, job_id)` of the last report on the
+                previous page, or `None` for the first page.
             limit: The most reports to return.
-            offset: The number of reports to skip.
+            include_total: Whether to count every matching report.
         """
         statement: Select[tuple[JobRecord]] = select(JobRecord).where(
             JobRecord.job_type == JobType.ANNOTATION_QC_REPORT
@@ -244,11 +250,11 @@ class QcReportRepository:
         return load_page(
             self.session,
             statement,
-            record_type=JobRecord,
             order_by=(JobRecord.created_at, JobRecord.job_id),
             descending=True,
+            after=after,
             limit=limit,
-            offset=offset,
+            include_total=include_total,
         )
 
     def superseded(self, job_ids: Collection[UUID]) -> set[UUID]:
@@ -338,8 +344,9 @@ class QcReportRepository:
         owning_group_id: str | None,
         created_by: str | None,
         issue_type: str | None,
+        after: tuple[SortValue, ...] | None,
         limit: int,
-        offset: int,
+        include_total: bool,
     ) -> Page[QcReportFindingRecord]:
         """Return one page of a report's findings, in annotation ID order.
 
@@ -348,8 +355,10 @@ class QcReportRepository:
             owning_group_id: Only this group's findings, if given.
             created_by: Only findings for annotations this actor created, if given.
             issue_type: Only findings with this issue type, if given.
+            after: The `(annotation_id,)` of the last finding on the previous
+                page, or `None` for the first page.
             limit: The most findings to return.
-            offset: The number of findings to skip.
+            include_total: Whether to count every matching finding.
         """
         statement: Select[tuple[QcReportFindingRecord]] = select(
             QcReportFindingRecord
@@ -369,8 +378,8 @@ class QcReportRepository:
         return load_page(
             self.session,
             statement,
-            record_type=QcReportFindingRecord,
             order_by=(QcReportFindingRecord.annotation_id,),
+            after=after,
             limit=limit,
-            offset=offset,
+            include_total=include_total,
         )
