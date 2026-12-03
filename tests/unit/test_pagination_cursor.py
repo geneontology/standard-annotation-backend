@@ -107,6 +107,25 @@ def test_decode_cursor_rejects_a_non_integer_in_an_integer_position(value):
         decode_cursor(CursorKind.ANNOTATION_VERSIONS, cursor)
 
 
+@pytest.mark.parametrize("value", [-(2**31) - 1, 2**31])
+def test_decode_cursor_rejects_an_integer_outside_the_postgresql_integer_range(
+    value,
+):
+    """An integer that a PostgreSQL `INTEGER` column cannot hold is not valid."""
+    cursor = _raw_cursor({"v": 1, "k": "annotation_versions", "p": [value]})
+
+    with pytest.raises(InvalidCursorError):
+        decode_cursor(CursorKind.ANNOTATION_VERSIONS, cursor)
+
+
+@pytest.mark.parametrize("value", [-(2**31), 2**31 - 1])
+def test_decode_cursor_accepts_integers_at_the_postgresql_integer_limits(value):
+    """The smallest and largest PostgreSQL `INTEGER` values decode unchanged."""
+    cursor = _raw_cursor({"v": 1, "k": "annotation_versions", "p": [value]})
+
+    assert decode_cursor(CursorKind.ANNOTATION_VERSIONS, cursor) == (value,)
+
+
 def _padded_cursor(position: list[str], length: int) -> str:
     """Return a valid annotation cursor of exactly `length` characters.
 

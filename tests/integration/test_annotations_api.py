@@ -558,6 +558,10 @@ def test_version_history_cursor_walk_returns_each_version_once(
             },
             "invalid_cursor",
         ),
+        (
+            {"cursor": encode_cursor(CursorKind.ANNOTATION_VERSIONS, (2**31,))},
+            "invalid_cursor",
+        ),
         ({"cursor": "!!!"}, "invalid_cursor"),
     ],
 )

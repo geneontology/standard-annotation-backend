@@ -34,6 +34,10 @@ MAX_CURSOR_LENGTH = 512
 
 _BASE64URL = re.compile(r"[A-Za-z0-9_-]*")
 
+_INTEGER_RANGE = range(-(2**31), 2**31)
+"""The values a PostgreSQL `INTEGER` column holds. A cursor value outside it would
+make the database reject the page query, so decoding rejects it first."""
+
 
 class CursorKind(StrEnum):
     """Name the list that a cursor belongs to."""
@@ -52,7 +56,9 @@ CURSOR_LAYOUTS: Mapping[CursorKind, tuple[type, ...]] = {
     CursorKind.QC_REPORTS: (datetime, UUID),
     CursorKind.QC_FINDINGS: (UUID,),
 }
-"""The types of the sort values that a cursor of each kind carries, in order."""
+"""The types of the sort values that a cursor of each kind carries, in order.
+
+An `int` stands for a PostgreSQL `INTEGER` column, so it must fit in 32 bits."""
 
 
 class InvalidCursorError(InvalidInputError):
@@ -82,6 +88,8 @@ def _decode_value(raw: object, expected: type) -> SortValue:
     """Convert one JSON value to `expected`, or raise `ValueError`."""
     if expected is int:
         if isinstance(raw, bool) or not isinstance(raw, int):
+            raise ValueError
+        if raw not in _INTEGER_RANGE:
             raise ValueError
         return raw
     if not isinstance(raw, str):
