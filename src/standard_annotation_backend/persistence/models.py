@@ -351,6 +351,7 @@ class JobRecord(Base):
             name="timestamps_ordered",
         ),
         Index("ix_job_status_created_at_job_id", "status", "created_at", "job_id"),
+        Index("ix_job_created_at_job_id", "created_at", "job_id"),
         Index(
             "uq_job_unfinished_refresh_source",
             "job_type",
@@ -400,6 +401,34 @@ class JobRecord(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set by the first successful send; see `JobService.send`.
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class JobFollowUpRecord(Base):
+    """Link a job to a follow-up job that it queued or joined.
+
+    When a refresh job succeeds, it can queue a follow-up job, such as a term
+    replacement job. If a follow-up of the same type and scope is already queued,
+    the refresh joins that job instead. Each such pair of jobs has one row, so a
+    follow-up that several refreshes joined has several rows. Deleting either job
+    deletes the row.
+    """
+
+    __tablename__ = "job_follow_up"
+    __table_args__ = (
+        CheckConstraint("job_id <> follow_up_job_id", name="not_self"),
+        Index("ix_job_follow_up_follow_up_job_id", "follow_up_job_id"),
+    )
+
+    job_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey("job.job_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    follow_up_job_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey("job.job_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
 
 
 class QcReportFindingRecord(Base):

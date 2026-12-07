@@ -22,7 +22,17 @@ from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from standard_annotation_backend.domain.audit import AuditAction
-from standard_annotation_backend.domain.jobs import JobFailureCode, JobStatus, JobType
+from standard_annotation_backend.domain.auth import (
+    AuthorizationRole,
+    AuthorizationScope,
+    RequestContext,
+)
+from standard_annotation_backend.domain.jobs import (
+    JobFailureCode,
+    JobLinks,
+    JobStatus,
+    JobType,
+)
 from standard_annotation_backend.domain.ontology import (
     OntologyClosureRow,
     OntologySnapshot,
@@ -608,6 +618,29 @@ def test_a_new_follow_up_that_cannot_be_sent_fails_and_the_refresh_succeeds(
         "phase": "failed",
         "failure_code": "dispatch_failed",
     }
+
+
+def test_a_follow_up_that_could_not_be_sent_stays_linked(
+    database_engine: Engine,
+    unit_of_work_factory: UnitOfWorkFactory,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """A follow-up that failed with `dispatch_failed` stays linked to its refresh."""
+    refresh = _activate_go(database_engine, unit_of_work_factory, _broken)
+
+    (replacement,) = _replacement_jobs(session_factory)
+    global_admin = RequestContext(
+        actor_id="operator",
+        token_id=UUID("00000000-0000-0000-0000-000000000804"),
+        token_name="Operator",
+        role=AuthorizationRole.ADMIN,
+        scope=AuthorizationScope.GLOBAL,
+        group_id=None,
+    )
+    read = JobService(unit_of_work_factory).get(global_admin, refresh.job_id)
+
+    assert replacement.status is JobStatus.FAILED
+    assert read.links == JobLinks(follow_ups=(replacement.job_id,))
 
 
 def _queue_replacement(unit_of_work_factory: UnitOfWorkFactory) -> Job:

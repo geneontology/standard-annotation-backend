@@ -97,13 +97,28 @@ def test_only_global_admins_may_start_refreshes(
 
 @pytest.mark.parametrize("role", list(AuthorizationRole))
 @pytest.mark.parametrize("scope", list(AuthorizationScope))
-def test_admins_of_every_scope_may_start_qc_reports(
+def test_only_global_admins_may_read_jobs(
     role: AuthorizationRole, scope: AuthorizationScope
 ) -> None:
-    """The admin role starts QC reports with any scope; other roles cannot."""
+    """Only the admin role with global scope may read jobs."""
     context = _context(role, scope)
 
-    if role is AuthorizationRole.ADMIN:
+    if role is AuthorizationRole.ADMIN and scope is AuthorizationScope.GLOBAL:
+        authorize_role(context, PermissionAction.JOB_READ)
+    else:
+        with pytest.raises(PermissionDeniedError):
+            authorize_role(context, PermissionAction.JOB_READ)
+
+
+@pytest.mark.parametrize("role", list(AuthorizationRole))
+@pytest.mark.parametrize("scope", list(AuthorizationScope))
+def test_only_global_admins_may_start_qc_reports(
+    role: AuthorizationRole, scope: AuthorizationScope
+) -> None:
+    """Only the admin role with global scope may start QC reports."""
+    context = _context(role, scope)
+
+    if role is AuthorizationRole.ADMIN and scope is AuthorizationScope.GLOBAL:
         authorize_role(context, PermissionAction.QC_REPORT_CREATE)
     else:
         with pytest.raises(PermissionDeniedError):

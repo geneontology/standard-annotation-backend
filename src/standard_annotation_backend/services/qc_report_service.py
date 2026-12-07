@@ -1,4 +1,4 @@
-"""Queue, run, and read annotation QC reports.
+"""Run and read annotation QC reports.
 
 A QC report validates every active annotation in its scope, which is either all
 groups or one owning group, with the same checks that client writes use. It
@@ -11,15 +11,12 @@ every set of versions its batches used.
 """
 
 from collections import Counter
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from uuid import UUID
 
 from standard_annotation_backend.domain.auth import (
     AuthorizationContext,
-    AuthorizationScope,
     PermissionAction,
-    PermissionDeniedError,
     authorize_role,
 )
 from standard_annotation_backend.domain.jobs import (
@@ -53,17 +50,12 @@ from standard_annotation_backend.persistence.unit_of_work import (
 from standard_annotation_backend.services.annotation_scan import (
     ReferenceDataLog,
     ScanOutcome,
-    queue_or_join,
 )
 from standard_annotation_backend.services.annotation_validator import (
     AnnotationValidator,
     Candidate,
 )
-from standard_annotation_backend.services.job_service import (
-    Job,
-    JobService,
-    job_from_record,
-)
+from standard_annotation_backend.services.job_service import Job, job_from_record
 from standard_annotation_backend.services.pagination import ResultPage
 from standard_annotation_backend.services.resource_authorization import (
     ownership_scope,
@@ -255,62 +247,14 @@ class QcReportListing:
 
 
 class QcReportService:
-    """Start QC reports and read them within each caller's scope.
+    """Read QC reports within each caller's scope.
 
     Args:
         unit_of_work_factory: Opens transactions.
-        dispatch: Sends a queued report to a worker after the job is committed.
     """
 
-    def __init__(
-        self,
-        unit_of_work_factory: UnitOfWorkFactory,
-        dispatch: Callable[[Job], None],
-    ) -> None:
+    def __init__(self, unit_of_work_factory: UnitOfWorkFactory) -> None:
         self._unit_of_work_factory = unit_of_work_factory
-        self._dispatch = dispatch
-
-    def start(self, context: AuthorizationContext, owning_group_id: str | None) -> Job:
-        """Queue a report, or reuse the scope's queued one, and send it to a worker.
-
-        A global admin reports on one group or, without `owning_group_id`, on all
-        groups. An admin limited to one group always reports on that group. If
-        sending the report to a worker fails and no earlier send of it
-        succeeded, it is returned failed with `dispatch_failed`; otherwise it is
-        left queued.
-
-        Args:
-            context: The caller's authorization.
-            owning_group_id: The group to report on, if the caller names one.
-
-        Returns:
-            The queued report, or the failed one if it could not be sent.
-
-        Raises:
-            PermissionDeniedError: If the caller is not an admin, or names a
-                group other than its own.
-        """
-        authorize_role(context, PermissionAction.QC_REPORT_CREATE)
-        if context.scope is AuthorizationScope.GLOBAL:
-            group_key = owning_group_id
-        elif context.group_id is None or owning_group_id not in (
-            None,
-            context.group_id,
-        ):
-            raise PermissionDeniedError
-        else:
-            group_key = context.group_id
-        with self._unit_of_work_factory() as unit_of_work:
-            queued = queue_or_join(
-                unit_of_work,
-                job_type=JobType.ANNOTATION_QC_REPORT,
-                group_key=group_key,
-                requested_by=context.actor_id,
-            )
-            unit_of_work.commit()
-        return JobService(self._unit_of_work_factory).send(
-            queued, dispatch=self._dispatch
-        )
 
     def list(
         self,

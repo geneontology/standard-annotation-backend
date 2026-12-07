@@ -1,6 +1,8 @@
 """Define supported asynchronous job types, lifecycle states, and job errors."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
@@ -68,6 +70,65 @@ class JobFailureCode(StrEnum):
     GROUP_SABE_MANAGED = "group_sabe_managed"
     REFERENCE_DATA_UNAVAILABLE = "reference_data_unavailable"
     ABANDONED = "abandoned"
+
+
+@dataclass(frozen=True, slots=True)
+class JobLinks:
+    """List the jobs that queued a job, and the follow-up jobs that it queued.
+
+    When a refresh job succeeds, it can queue a follow-up job, such as a term
+    replacement job. If a follow-up of the same type and scope is already queued,
+    the refresh joins that job instead of queuing another. Either way, the refresh
+    and the follow-up are linked. A follow-up that several refreshes joined is
+    linked to each of them.
+
+    Attributes:
+        queued_by: The IDs of the jobs that queued or joined this job, oldest
+            first. Jobs created at the same time are ordered by ID.
+        follow_ups: The IDs of the jobs that this job queued or joined, in the
+            same order.
+    """
+
+    queued_by: tuple[UUID, ...] = ()
+    follow_ups: tuple[UUID, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class JobFilters:
+    """Select which jobs a job list returns.
+
+    A job is listed only if it matches every filter that is set. A filter that is
+    empty or `None` is not applied. A filter with several values matches a job that
+    has any one of them.
+
+    Attributes:
+        statuses: The states to match. Empty matches any state.
+        job_types: The job types to match. Empty matches any type.
+        source_key: Match jobs whose `source_key` parameter equals this value.
+            Refresh and cutover jobs have one.
+        group_key: Match jobs whose `group_key` parameter equals this value. A term
+            replacement or QC report job for one group has one. A job for all
+            groups has none, so it never matches.
+        requested_by: Match jobs requested by exactly this actor.
+        queued_by: Match only the follow-ups of the job with this ID.
+        created_after: Match jobs created at or after this time.
+        created_before: Match jobs created before this time.
+        completed_after: Match jobs completed at or after this time. A job that has
+            not completed never matches.
+        completed_before: Match jobs completed before this time. A job that has not
+            completed never matches.
+    """
+
+    statuses: frozenset[JobStatus] = frozenset()
+    job_types: frozenset[JobType] = frozenset()
+    source_key: str | None = None
+    group_key: str | None = None
+    requested_by: str | None = None
+    queued_by: UUID | None = None
+    created_after: datetime | None = None
+    created_before: datetime | None = None
+    completed_after: datetime | None = None
+    completed_before: datetime | None = None
 
 
 class ProgressReporter(Protocol):

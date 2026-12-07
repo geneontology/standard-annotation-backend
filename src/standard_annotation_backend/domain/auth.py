@@ -120,7 +120,13 @@ _EDIT_ACTIONS = frozenset(
         PermissionAction.CHANGE_SET_PROPOSE,
     }
 )
-_GLOBAL_ONLY_ACTIONS = frozenset({PermissionAction.REFRESH_CREATE})
+_GLOBAL_ONLY_ACTIONS = frozenset(
+    {
+        PermissionAction.JOB_READ,
+        PermissionAction.QC_REPORT_CREATE,
+        PermissionAction.REFRESH_CREATE,
+    }
+)
 
 
 def authorize(

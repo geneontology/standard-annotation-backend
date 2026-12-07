@@ -7,12 +7,19 @@ Page constructors convert each item through its resource constructor.
 """
 
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import Body
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, WithJsonSchema
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    WithJsonSchema,
+)
 
 from standard_annotation_backend.api.dependencies import (
     IncludeTotal,
@@ -34,7 +41,7 @@ from standard_annotation_backend.domain.change_sets import (
     ChangeSetOperation,
     ChangeSetState,
 )
-from standard_annotation_backend.domain.jobs import JobStatus, JobType
+from standard_annotation_backend.domain.jobs import JobFilters, JobStatus, JobType
 from standard_annotation_backend.domain.pagination import PageRequest
 from standard_annotation_backend.domain.qc_reports import (
     ISSUE_TYPES,
@@ -331,6 +338,14 @@ class JobResource(BaseModel):
     job_type: JobType
     status: JobStatus
     requested_by: str
+    parameters: dict[str, object] = Field(
+        description=(
+            "What the job covers. Refresh and cutover jobs have a source_key. A "
+            "term replacement or QC report job for one group has a group_key. A "
+            "job for all groups has no parameters."
+        ),
+        examples=[{"source_key": "go"}],
+    )
     progress: dict[str, object] = Field(
         description=(
             "Type-specific progress. Failed refresh jobs include phase='failed', "
@@ -390,11 +405,55 @@ class JobResource(BaseModel):
     updated_at: datetime
     started_at: datetime | None
     completed_at: datetime | None
+    sent_at: datetime | None = Field(
+        description=(
+            "When the job was first sent to a worker successfully. It is null if "
+            "no send has succeeded."
+        )
+    )
+    queued_by: list[UUID] = Field(
+        description=(
+            "The jobs that queued this job or joined it as a follow-up, oldest first."
+        )
+    )
+    follow_ups: list[UUID] = Field(
+        description="The jobs this job queued or joined, oldest first."
+    )
 
     @classmethod
     def from_service(cls, job: Job) -> Self:
-        """Convert a `JobService` result; worker parameters are not included."""
-        return cls.model_validate(job, from_attributes=True)
+        """Convert a `JobService` result to a response.
+
+        The job's links must be loaded. Without them, the response would show empty
+        `queued_by` and `follow_ups` lists and wrongly say that the job has no links.
+
+        Args:
+            job: A job whose links were loaded, as `JobService.get`,
+                `JobService.list`, and `JobService.send` return it.
+
+        Raises:
+            ValueError: If the job's links were not loaded.
+        """
+        if job.links is None:
+            raise ValueError("A job response needs the job's links to be loaded")
+        return cls(
+            job_id=job.job_id,
+            job_type=job.job_type,
+            status=job.status,
+            requested_by=job.requested_by,
+            parameters=job.parameters,
+            progress=job.progress,
+            warnings=job.warnings,
+            result=job.result,
+            error=job.error,
+            created_at=job.created_at,
+            updated_at=job.updated_at,
+            started_at=job.started_at,
+            completed_at=job.completed_at,
+            sent_at=job.sent_at,
+            queued_by=list(job.links.queued_by),
+            follow_ups=list(job.links.follow_ups),
+        )
 
 
 class RefreshRequest(BaseModel):
@@ -793,11 +852,7 @@ class QcReportRequest(BaseModel):
     owning_group_id: Annotated[
         ExactNonBlankString | None,
         Field(
-            description=(
-                "Report on this group only. Global admins may omit it to report on "
-                "all groups. A group admin's report always covers its own group, "
-                "and naming a different group is refused."
-            ),
+            description="Report on this group only. Omit it to report on all groups.",
         ),
     ] = None
 
@@ -1061,3 +1116,163 @@ class QcReportPageResponse(PageResource[QcReportListItemResource]):
                 findings_available=listing.findings_available,
             ),
         )
+
+
+TimeBound = AwareDatetime | Annotated[timedelta, Field(gt=timedelta(0))]
+"""The value of a job list time filter, either a timestamp or a duration.
+
+A timestamp must include a UTC offset. A duration must be positive, and it counts
+back from when the request arrives.
+"""
+
+
+def _time_filter_description(
+    event: Literal["created", "completed"], *, after: bool
+) -> str:
+    """Return the OpenAPI description of one job list time filter.
+
+    Args:
+        event: Whether the filter compares creation times or completion times.
+        after: `True` for an `_after` filter, which includes the time it names, or
+            `False` for a `_before` filter, which excludes it.
+    """
+    bound = "at or after" if after else "before"
+    unfinished = (
+        " A job that has not completed never matches." if event == "completed" else ""
+    )
+    return (
+        f"Only jobs {event} {bound} this time.{unfinished} Give a timestamp with "
+        "a UTC offset, such as `2026-12-07T00:00:00Z`, or an ISO 8601 duration, "
+        "such as `P1D` or `PT1H`. A duration counts back from when the request "
+        "arrives. A month counts as 30 days and a year as 365. A duration is "
+        "resolved again on each page, so pass timestamps to read a fixed window "
+        "across pages."
+    )
+
+
+def _resolve_time_bound(bound: TimeBound | None, now: datetime) -> datetime | None:
+    """Return the time that a time filter value selects.
+
+    A timestamp is returned unchanged, and `None` stays `None`. A duration is
+    subtracted from `now`. Python cannot represent times before year 1, so a
+    duration longer than the time since year 1 returns `datetime.min` in UTC.
+    """
+    if bound is None or isinstance(bound, datetime):
+        return bound
+    try:
+        return now - bound
+    except OverflowError:
+        return datetime.min.replace(tzinfo=UTC)
+
+
+class JobListQuery(PageQuery):
+    """Describe the query parameters that filter and page `GET /admin/jobs`.
+
+    The route turns them into `JobFilters` with `to_filters`, and into a
+    `PageRequest` with `to_page_request`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Annotated[
+        list[JobStatus] | None,
+        Field(
+            description=(
+                "Only jobs in this state. Repeat the parameter to match any of "
+                "several states."
+            )
+        ),
+    ] = None
+    job_type: Annotated[
+        list[JobType] | None,
+        Field(
+            description=(
+                "Only jobs of this type. Repeat the parameter to match any of "
+                "several types."
+            )
+        ),
+    ] = None
+    source_key: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Only jobs whose `source_key` parameter is exactly this value. "
+                "Refresh and cutover jobs have one."
+            )
+        ),
+    ] = None
+    group_key: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Only jobs whose `group_key` parameter is exactly this value. A "
+                "term replacement or QC report job for one group has one. A job "
+                "for all groups never matches."
+            )
+        ),
+    ] = None
+    requested_by: Annotated[
+        str | None,
+        Field(description="Only jobs requested by exactly this actor."),
+    ] = None
+    queued_by: Annotated[
+        UUID | None,
+        Field(
+            description="Only the jobs that this job queued or joined as follow-ups."
+        ),
+    ] = None
+    created_after: Annotated[
+        TimeBound | None,
+        Field(description=_time_filter_description("created", after=True)),
+    ] = None
+    created_before: Annotated[
+        TimeBound | None,
+        Field(description=_time_filter_description("created", after=False)),
+    ] = None
+    completed_after: Annotated[
+        TimeBound | None,
+        Field(description=_time_filter_description("completed", after=True)),
+    ] = None
+    completed_before: Annotated[
+        TimeBound | None,
+        Field(description=_time_filter_description("completed", after=False)),
+    ] = None
+
+    def to_filters(self, now: datetime) -> JobFilters:
+        """Return these parameters as the filters that `JobService` accepts.
+
+        Args:
+            now: The time a duration counts back from, normally when the request
+                arrived.
+
+        Returns:
+            The filters, with each duration turned into the time it selects.
+        """
+        return JobFilters(
+            statuses=frozenset(self.status or ()),
+            job_types=frozenset(self.job_type or ()),
+            source_key=self.source_key,
+            group_key=self.group_key,
+            requested_by=self.requested_by,
+            queued_by=self.queued_by,
+            created_after=_resolve_time_bound(self.created_after, now),
+            created_before=_resolve_time_bound(self.created_before, now),
+            completed_after=_resolve_time_bound(self.completed_after, now),
+            completed_before=_resolve_time_bound(self.completed_before, now),
+        )
+
+
+class JobPageResponse(PageResource[JobResource]):
+    """Represent one requested page of jobs."""
+
+    @classmethod
+    def from_service(cls, result: ResultPage[Job]) -> Self:
+        """Build a response page from a job service result.
+
+        Args:
+            result: A page from `JobService.list`, with each job's links loaded.
+
+        Returns:
+            The public page of jobs.
+        """
+        return cls.from_result_page(result, JobResource.from_service)

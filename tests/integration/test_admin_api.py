@@ -8,8 +8,16 @@ import pytest
 from annotation_refresh_helpers import seed_group_import
 from fastapi import status
 from fastapi.testclient import TestClient
-from refresh_helpers import TEST_SOURCES, sources_with_entities
-from sqlalchemy import func, select
+from refresh_helpers import (
+    TEST_SOURCES,
+    FakeFetchers,
+    OboTerm,
+    build_runner,
+    obo,
+    sources_with_entities,
+)
+from seeding import create_job
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from standard_annotation_backend.api.dependencies import get_authenticated_context
@@ -22,8 +30,13 @@ from standard_annotation_backend.domain.auth import (
     AuthorizationScope,
     RequestContext,
 )
+from standard_annotation_backend.domain.jobs import JobType
 from standard_annotation_backend.main import app
-from standard_annotation_backend.persistence.models import JobRecord
+from standard_annotation_backend.persistence.models import (
+    JobFollowUpRecord,
+    JobRecord,
+)
+from standard_annotation_backend.persistence.unit_of_work import UnitOfWorkFactory
 from standard_annotation_backend.services.job_service import Job
 from standard_annotation_backend.workers import tasks
 
@@ -85,7 +98,10 @@ def test_refresh_all_returns_202_with_one_job_per_source(
     jobs = response.json()["jobs"]
     assert [job["job_type"] for job in jobs] == [job_type] * len(keys)
     assert [job["status"] for job in jobs] == ["queued"] * len(keys)
-    assert "parameters" not in jobs[0]
+    assert sorted(job["parameters"]["source_key"] for job in jobs) == sorted(keys)
+    assert all(set(job["parameters"]) == {"source_key"} for job in jobs)
+    assert jobs[0]["sent_at"] is not None
+    assert (jobs[0]["queued_by"], jobs[0]["follow_ups"]) == ([], [])
     assert len(dispatched) == len(keys)
 
 
@@ -290,12 +306,14 @@ def test_missing_and_invalid_bearer_credentials_are_rejected(
     assert dispatched == []
 
 
-def test_job_read_returns_public_fields_without_worker_parameters(
+def test_job_read_returns_every_public_field(
     integration_api_client: TestClient, session_factory: sessionmaker[Session]
 ) -> None:
-    """A job from any requester is returned with every public field, no parameters."""
+    """A global admin reads another requester's job with every public field."""
     job_id = UUID("00000000-0000-0000-0000-000000000901")
+    parent_id = UUID("00000000-0000-0000-0000-000000000902")
     created = datetime(2026, 9, 24, 12, 0, tzinfo=UTC)
+
     with session_factory.begin() as session:
         session.add(
             JobRecord(
@@ -303,7 +321,7 @@ def test_job_read_returns_public_fields_without_worker_parameters(
                 job_type="authorization_refresh",
                 status="succeeded",
                 requested_by="scheduler",
-                parameters={"source_token": "must-not-be-public"},
+                parameters={"source_key": "go-site"},
                 progress={"processed": 3, "total": 3},
                 warnings=["One unknown team was ignored"],
                 result={"applied": True},
@@ -312,8 +330,22 @@ def test_job_read_returns_public_fields_without_worker_parameters(
                 updated_at=created + timedelta(minutes=2),
                 started_at=created + timedelta(minutes=1),
                 completed_at=created + timedelta(minutes=2),
+                sent_at=created + timedelta(seconds=30),
             )
         )
+        session.add(
+            JobRecord(
+                job_id=parent_id,
+                job_type="ontology_refresh",
+                status="queued",
+                requested_by="scheduler",
+                parameters={"source_key": "go"},
+                created_at=created,
+                updated_at=created,
+            )
+        )
+        session.flush()
+        session.add(JobFollowUpRecord(job_id=parent_id, follow_up_job_id=job_id))
 
     response = integration_api_client.get(f"/admin/jobs/{job_id}")
 
@@ -323,6 +355,7 @@ def test_job_read_returns_public_fields_without_worker_parameters(
         "job_type": "authorization_refresh",
         "status": "succeeded",
         "requested_by": "scheduler",
+        "parameters": {"source_key": "go-site"},
         "progress": {"processed": 3, "total": 3},
         "warnings": ["One unknown team was ignored"],
         "result": {"applied": True},
@@ -331,8 +364,42 @@ def test_job_read_returns_public_fields_without_worker_parameters(
         "updated_at": "2026-09-24T12:02:00Z",
         "started_at": "2026-09-24T12:01:00Z",
         "completed_at": "2026-09-24T12:02:00Z",
+        "sent_at": "2026-09-24T12:00:30Z",
+        "queued_by": [str(parent_id)],
+        "follow_ups": [],
     }
-    assert "source_token" not in response.text
+
+
+def test_a_refresh_and_its_follow_up_are_linked_when_read_by_id(
+    integration_api_client: TestClient,
+    unit_of_work_factory: UnitOfWorkFactory,
+    database_engine: Engine,
+) -> None:
+    """After a refresh succeeds, it lists its replacement job as a follow-up.
+
+    Reading the replacement job by ID lists the refresh in `queued_by`.
+    """
+    refresh = create_job(
+        unit_of_work_factory,
+        job_type=JobType.ONTOLOGY_REFRESH,
+        parameters={"source_key": "go"},
+    )
+    build_runner(
+        database_engine,
+        unit_of_work_factory,
+        FakeFetchers({"go": obo(OboTerm("GO:0000001"))}),
+        dispatch_follow_up=lambda _job: None,
+    ).run(refresh.job_id)
+
+    refresh_response = integration_api_client.get(
+        f"/admin/jobs/{refresh.job_id}"
+    ).json()
+    follow_up = integration_api_client.get(
+        f"/admin/jobs/{refresh_response['follow_ups'][0]}"
+    ).json()
+
+    assert follow_up["job_type"] == "term_replacement"
+    assert follow_up["queued_by"] == [str(refresh.job_id)]
 
 
 @pytest.mark.parametrize("job_exists", [True, False])

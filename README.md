@@ -110,6 +110,9 @@ curl -H "Authorization: Bearer ${SABE_API_TOKEN}" \
   http://localhost:8000/admin/jobs/<job_id>
 ```
 
+To find jobs that no request returned, such as scheduled refreshes and their follow-ups,
+use `GET /admin/jobs`. The [job guide](docs/jobs.md#finding-jobs) lists its filters.
+
 The routes are `/admin/authorization-refreshes`, `/admin/rules-refreshes`,
 `/admin/ontology-refreshes`, `/admin/entity-refreshes`, and
 `/admin/annotation-refreshes`. The authorization and rules routes take no body. For

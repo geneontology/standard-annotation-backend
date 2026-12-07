@@ -187,7 +187,10 @@ visited. See
 [Automatic term replacement](annotation-validation.md#automatic-term-replacement).
 
 **Follow-up job.** A job that a refresh queues in its own transaction, such as a term
-replacement job. The runner sends it to a worker after the refresh commits.
+replacement job. The runner sends it to a worker after the refresh commits. SABE stores
+which jobs queued or joined each follow-up. A follow-up can have more than one such job.
+The job resource shows the jobs that queued a job in `queued_by` and its follow-ups in
+`follow_ups`. See [Finding jobs](jobs.md#finding-jobs).
 
 **Annotation scan job.** A job that reads every active annotation of one owning
 group, or of all groups, in batches. Term replacement and QC reports are annotation

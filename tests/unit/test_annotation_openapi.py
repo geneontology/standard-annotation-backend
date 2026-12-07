@@ -130,6 +130,7 @@ def test_every_page_response_has_cursor_page_fields(client: TestClient) -> None:
         "AnnotationPageResponse",
         "AnnotationVersionPageResponse",
         "AnnotationCommentPageResponse",
+        "JobPageResponse",
         "QcFindingPageResponse",
         "QcReportPageResponse",
     }

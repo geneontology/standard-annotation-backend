@@ -12,7 +12,8 @@ Every job is a row of the `job` table. Its `job_type` says what it does, its
 `parameters` say what it covers, and its `status`, `progress`, `result`, and
 `error` say how it went. Each state change writes a `job.queued`, `job.started`,
 `job.succeeded`, or `job.failed` audit event in the same transaction.
-`GET /admin/jobs/{job_id}` returns any job.
+`GET /admin/jobs/{job_id}` returns any job. The response includes the job's
+parameters, when it was sent, the jobs that queued it, and its follow-ups.
 
 ```mermaid
 stateDiagram-v2
@@ -36,6 +37,71 @@ lists the codes. Two apply to every job type:
 
 Annotation scan jobs also use `reference_data_unavailable` and `abandoned`
 (below). Refresh jobs use the codes listed in the refresh guide.
+
+## Finding jobs
+
+`GET /admin/jobs` lists jobs newest first. It requires the admin role with global
+scope. Each item is the job resource that `GET /admin/jobs/{job_id}` returns. To read
+the next page, pass `next_cursor` back as `cursor`. Add `include_total=true` to count
+every matching job.
+
+A job is listed only if it matches every filter in the request. A request with no
+filters lists every job.
+
+| Filter | Jobs it matches |
+|---|---|
+| `status` | Jobs in this state. Repeat it to match any of several states. |
+| `job_type` | Jobs of this type. Repeat it to match any of several types. |
+| `source_key` | Jobs whose `source_key` parameter is exactly this value. |
+| `group_key` | Jobs whose `group_key` parameter is exactly this value. A job for all groups has no `group_key`, so it never matches. |
+| `requested_by` | Jobs requested by exactly this actor. |
+| `queued_by` | The jobs that the job with this ID queued or joined as follow-ups. |
+| `created_after`, `created_before` | Jobs created inside the time window. |
+| `completed_after`, `completed_before` | Jobs completed inside the time window. A job that has not completed never matches. |
+
+The time filters follow these rules.
+
+- A value is a timestamp with a UTC offset, such as `2026-12-07T00:00:00Z`. It can
+  also be an ISO 8601 duration, such as `P1D` or `PT1H`.
+- A timestamp without an offset is refused. So is a duration of zero or less.
+- In a URL, a `+` decodes as a space, so an offset such as `+02:00` is refused. Write
+  UTC timestamps with `Z`, or pass the value with `--data-urlencode` and `-G`.
+- A duration counts back from when the request arrives. For example, `P1D` means
+  one day before the request.
+- A month counts as 30 days and a year as 365 days.
+- A duration that reaches back before year 1 selects the earliest time that SABE
+  can represent. As a result, `created_after=P5000Y` matches every job.
+- `_after` includes the instant it names. `_before` excludes it.
+- A duration is resolved again on each page. To read a fixed window across pages,
+  pass timestamps.
+
+These examples list the jobs that are active, the failures of the last day, and the
+follow-ups of one job.
+
+```bash
+curl -G -H "Authorization: Bearer ${SABE_API_TOKEN}" \
+  --data-urlencode "status=queued" \
+  --data-urlencode "status=running" \
+  http://localhost:8000/admin/jobs
+
+curl -G -H "Authorization: Bearer ${SABE_API_TOKEN}" \
+  --data-urlencode "status=failed" \
+  --data-urlencode "completed_after=P1D" \
+  http://localhost:8000/admin/jobs
+
+curl -G -H "Authorization: Bearer ${SABE_API_TOKEN}" \
+  --data-urlencode "queued_by=<job_id>" \
+  http://localhost:8000/admin/jobs
+```
+
+A group key is often a URL. Pass it with `--data-urlencode` and `-G`, so that curl
+encodes it.
+
+```bash
+curl -G -H "Authorization: Bearer ${SABE_API_TOKEN}" \
+  --data-urlencode "group_key=http://informatics.jax.org" \
+  http://localhost:8000/admin/jobs
+```
 
 ## Sending jobs to workers
 
@@ -70,14 +136,16 @@ Because the row lock is held while the job is sent, the code that sends it must
 not wait for the job to run. The refresh CLI, which runs jobs in its own process,
 runs each one after it has been sent.
 
-The admin refresh routes and `POST /reports/annotation-qc` return the failed job
-in their `202` response.
+The admin refresh routes and `POST /admin/annotation-qc-reports` return the
+failed job in their `202` response.
 
 **Follow-up jobs.** A refresh can queue a job in its own transaction, such as the
 term replacement job an ontology activation queues. `RefreshRunner` sends it
 after the refresh commits, by the same rule. If even recording `dispatch_failed`
 fails, the error is logged (`Follow-up job could not be sent`) and the job stays
-queued until the next trigger joins it and sends it.
+queued until the next trigger joins it and sends it. The refresh records which
+follow-ups it queued or joined in the same transaction that records its success.
+`GET /admin/jobs/{job_id}` shows them.
 
 ## Running a job
 
@@ -151,8 +219,8 @@ types:
   issues, and skipped as stale. Like a QC report's result, it lists each set of
   reference data its checks used.
 - **`annotation_qc_report`** validates every annotation and stores findings and
-  counts (see [Reports](annotation-validation.md#reports)). `POST
-  /reports/annotation-qc` and the Beat entry `annotation-qc-report`
+  counts (see [Reports](annotation-validation.md#reports)).
+  `POST /admin/annotation-qc-reports` and the Beat entry `annotation-qc-report`
   (`sabe.qc_report.schedule` on `SABE_QC_REPORT_CRON`, for all groups) start
   one. Each batch's findings commit on their own. Marking the report succeeded and
   deleting the findings of older reports covering the same groups commit together.
@@ -227,8 +295,8 @@ the task is retried. Locks specific to refreshes are in the refresh guide.
 | Symptom or task | Look at |
 |---|---|
 | A job failed with `dispatch_failed` | worker or web logs for `Job dispatch failed`; check Redis. The next trigger creates a new job |
-| A term replacement or QC report job stays `queued` | another job of its type and groups holding the scan lock (the task retries every 30 seconds), `Follow-up job could not be sent` in the logs, or a job `just refresh` printed as `deferred` (in both cases the next trigger sends it) |
-| A term replacement or QC report job stays `running` | worker logs for `Worker task unavailable` (Celery retries). If its message was lost, or while its task waits to retry, the next job of its type and groups to start marks it `abandoned` |
+| A term replacement or QC report job stays `queued` | List the queued jobs with `GET /admin/jobs?status=queued`. A `sent_at` of null means no send reached a worker. In that case, look for `Follow-up job could not be sent` in the logs. The next trigger sends the job. A `sent_at` that is set means one of two things. A Celery task may be waiting to retry because another job of its type and groups holds the scan lock, and it retries every 30 seconds. Or `just refresh` printed the job as `deferred`. That job has no Celery task, and the next trigger sends it |
+| A term replacement or QC report job stays `running` | List the running jobs with `GET /admin/jobs?status=running`. An old `updated_at` means the job has not reported progress lately. Then search the worker logs for `Worker task unavailable`. Celery retries the task after that error. If the message was lost, or while the task waits to retry, the next job of its type and groups to start marks the job `abandoned` |
 | A job failed with `abandoned` | a later job of the same type and groups started while this one had no process running it; `Annotation scan job abandoned` in the logs names the later job |
 | Adding a job type | a `JobType` member and the `ck_job_type_allowed` migration, a dispatch-failure message in `domain/jobs.py`, and a runner that claims it in `workers/runtime.py` (`JobExecutors` refuses to start otherwise). An annotation scan type is a new `AnnotationScan` |
 
@@ -237,6 +305,7 @@ the task is retried. Locks specific to refreshes are in the refresh guide.
 | Area | Tests |
 |---|---|
 | Job record and failures | `tests/integration/test_job_service.py`, `tests/unit/test_job_failures.py` |
+| Job list route and filters | `tests/integration/test_job_list_api.py`, `tests/integration/test_job_listing.py`, `tests/unit/test_job_list_query.py` |
 | Queue-or-join | `tests/integration/test_annotation_scan_queue.py` |
 | Annotation scan lifecycle and abandonment | `tests/integration/test_annotation_scan_runner.py` |
 | Term replacement and QC report work | `tests/integration/test_term_replacement_service.py`, `tests/integration/test_qc_report_runner.py`, `tests/integration/test_qc_reports_api.py` |

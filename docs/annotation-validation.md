@@ -182,10 +182,10 @@ responses use. A stored annotation that no longer passes the schema becomes a fi
 whose issues have the issue type `structural`. Each annotation of a duplicate pair
 lists its peers; reports do not group duplicates further.
 
-- **Starting.** `POST /reports/annotation-qc` with an optional `owning_group_id`
-  returns `202` and the job. It requires the admin role: a global admin reports on one
-  group or on all groups, and a group admin on its own group. A queued report of the
-  same scope is reused. If the report cannot be sent to a worker and no earlier
+- **Starting.** `POST /admin/annotation-qc-reports` with an optional
+  `owning_group_id` returns `202` and the job. It requires the admin role with global
+  scope. Without `owning_group_id`, the report covers all groups. A queued report of
+  the same scope is reused. If the report cannot be sent to a worker and no earlier
   send of it succeeded, it is returned failed with `dispatch_failed`. An
   all-groups report also runs nightly, on `SABE_QC_REPORT_CRON` (default
   `0 6 * * *` UTC).

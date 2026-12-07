@@ -25,6 +25,7 @@ from standard_annotation_backend.domain.auth import (
     RequestContext,
 )
 from standard_annotation_backend.domain.jobs import (
+    JobFilters,
     JobStatus,
     JobType,
     scan_group_parameters,
@@ -34,6 +35,7 @@ from standard_annotation_backend.domain.qc_reports import QcFinding
 from standard_annotation_backend.persistence.unit_of_work import UnitOfWorkFactory
 from standard_annotation_backend.services.annotation_service import AnnotationService
 from standard_annotation_backend.services.comment_service import CommentService
+from standard_annotation_backend.services.job_service import JobService
 from standard_annotation_backend.services.pagination import ResultPage
 from standard_annotation_backend.services.qc_report_service import QcReportService
 
@@ -147,6 +149,26 @@ def _list_comments(factory: UnitOfWorkFactory, annotation_id: UUID) -> ResultPag
     return CommentService(factory).list(annotation_id, context=READER, page=FIRST_PAGE)
 
 
+def _seed_job(factory: UnitOfWorkFactory, _annotation: Annotation) -> UUID:
+    return create_job(factory, job_type=JobType.TERM_REPLACEMENT, parameters={}).job_id
+
+
+def _add_job(
+    factory: UnitOfWorkFactory, _annotation: Annotation, _seeded: UUID
+) -> None:
+    create_job(
+        factory,
+        job_type=JobType.TERM_REPLACEMENT,
+        parameters=scan_group_parameters("MGI"),
+    )
+
+
+def _list_jobs(factory: UnitOfWorkFactory, _seeded: UUID) -> ResultPage[Any]:
+    # The module's reference data fixtures also leave refresh jobs behind.
+    only_term_replacements = JobFilters(job_types=frozenset({JobType.TERM_REPLACEMENT}))
+    return JobService(factory).list(READER, only_term_replacements, FIRST_PAGE)
+
+
 def _seed_report(factory: UnitOfWorkFactory, _annotation: Annotation) -> UUID:
     return create_job(
         factory,
@@ -166,9 +188,7 @@ def _add_report(
 
 
 def _list_reports(factory: UnitOfWorkFactory, _seeded: UUID) -> ResultPage[Any]:
-    return QcReportService(factory, dispatch=lambda _job: None).list(
-        READER, status=None, page=FIRST_PAGE
-    )
+    return QcReportService(factory).list(READER, status=None, page=FIRST_PAGE)
 
 
 def _seed_finding(factory: UnitOfWorkFactory, annotation: Annotation) -> UUID:
@@ -195,7 +215,7 @@ def _add_finding(
 
 
 def _list_findings(factory: UnitOfWorkFactory, report_id: UUID) -> ResultPage[Any]:
-    return QcReportService(factory, dispatch=lambda _job: None).findings(
+    return QcReportService(factory).findings(
         READER,
         report_id,
         issue_type=None,
@@ -249,6 +269,7 @@ def commit_after_page_query(
             ListCase(_seed_comment, _add_comment, _list_comments),
             id="annotation_comments",
         ),
+        pytest.param(ListCase(_seed_job, _add_job, _list_jobs), id="jobs"),
         pytest.param(
             ListCase(_seed_report, _add_report, _list_reports), id="qc_reports"
         ),
