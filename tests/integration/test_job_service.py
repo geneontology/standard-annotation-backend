@@ -4,6 +4,7 @@ import socket
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from threading import Barrier, Event
 from uuid import UUID
 
@@ -400,7 +401,7 @@ def test_a_failed_send_fails_a_job_no_send_has_reached(
     assert returned.status is JobStatus.FAILED
     assert returned.error == "QC report could not be dispatched"
     assert returned.progress == {"phase": "failed", "failure_code": "dispatch_failed"}
-    assert service.find(job.job_id) == returned
+    assert service.find(job.job_id) == replace(returned, links=None)
 
 
 @contextmanager

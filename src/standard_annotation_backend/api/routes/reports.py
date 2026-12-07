@@ -1,9 +1,9 @@
-"""Start, list, and read annotation QC reports and their findings."""
+"""List and read annotation QC reports and their findings."""
 
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Query, status
+from fastapi import APIRouter, Depends, Query
 
 from standard_annotation_backend.api.dependencies import (
     get_authenticated_context,
@@ -15,14 +15,11 @@ from standard_annotation_backend.api.errors import (
     RequestValidationFailedError,
     error_responses,
 )
-from standard_annotation_backend.api.examples import QC_REPORT_EXAMPLES
 from standard_annotation_backend.api.models import (
-    JobResource,
     QcFindingPageResponse,
     QcFindingQuery,
     QcReportListQuery,
     QcReportPageResponse,
-    QcReportRequest,
     QcReportResource,
 )
 from standard_annotation_backend.domain.annotation_search import (
@@ -37,7 +34,6 @@ from standard_annotation_backend.domain.qc_reports import (
 )
 from standard_annotation_backend.persistence.unit_of_work import UnitOfWorkFactory
 from standard_annotation_backend.services.qc_report_service import QcReportService
-from standard_annotation_backend.workers import tasks
 
 router = APIRouter(
     prefix="/reports",
@@ -53,34 +49,7 @@ def get_qc_report_service(
     ],
 ) -> QcReportService:
     """Create the QC report service for one request."""
-    return QcReportService(unit_of_work_factory, lambda job: tasks.dispatch_job(job))
-
-
-@router.post(
-    "/annotation-qc",
-    status_code=status.HTTP_202_ACCEPTED,
-    response_model=JobResource,
-    responses=error_responses(RequestValidationFailedError),
-    summary="Start an annotation QC report",
-    description=(
-        "Validate every active annotation in the report's scope with the same "
-        "checks as writes, and keep one finding for each annotation with issues. "
-        "Requires the admin role: a global admin reports on one group or, with "
-        "{}, on all groups, and a group admin reports on its own group. If a "
-        "report of the same scope is already queued, that report is returned "
-        "instead of a new one. If the report cannot be sent to a worker and no "
-        "earlier send of it succeeded, it is returned failed with failure code "
-        "`dispatch_failed`."
-    ),
-    response_description="The created or reused report job",
-)
-def start_qc_report(
-    request: Annotated[QcReportRequest, Body(openapi_examples=QC_REPORT_EXAMPLES)],
-    service: Annotated[QcReportService, Depends(get_qc_report_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
-) -> JobResource:
-    """Queue a QC report, or join the queued one of the same scope."""
-    return JobResource.from_service(service.start(context, request.owning_group_id))
+    return QcReportService(unit_of_work_factory)
 
 
 @router.get(

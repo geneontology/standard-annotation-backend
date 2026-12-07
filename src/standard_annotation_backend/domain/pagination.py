@@ -45,6 +45,7 @@ class CursorKind(StrEnum):
     ANNOTATIONS = "annotations"
     ANNOTATION_VERSIONS = "annotation_versions"
     ANNOTATION_COMMENTS = "annotation_comments"
+    JOBS = "jobs"
     QC_REPORTS = "qc_reports"
     QC_FINDINGS = "qc_findings"
 
@@ -53,6 +54,7 @@ CURSOR_LAYOUTS: Mapping[CursorKind, tuple[type, ...]] = {
     CursorKind.ANNOTATIONS: (datetime, UUID),
     CursorKind.ANNOTATION_VERSIONS: (int,),
     CursorKind.ANNOTATION_COMMENTS: (datetime, UUID),
+    CursorKind.JOBS: (datetime, UUID),
     CursorKind.QC_REPORTS: (datetime, UUID),
     CursorKind.QC_FINDINGS: (UUID,),
 }

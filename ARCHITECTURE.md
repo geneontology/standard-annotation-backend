@@ -854,10 +854,10 @@ POST /admin/annotation-cutovers
   Global-admin request that replaces one source's group annotations a final time
   and makes the group permanently SABE-managed. Requires `source_key`.
 
-POST /reports/annotation-qc
-  Creates, or reuses the queued, annotation QC report job for all groups or
-  one group and returns 202 Accepted with the job. The scheduler also creates
-  a nightly all-groups report.
+POST /admin/annotation-qc-reports
+  Global-admin request that creates, or reuses the queued, annotation QC report job
+  for all groups or one group and returns 202 Accepted with the job. The scheduler
+  also creates a nightly all-groups report.
 
 GET /reports/annotation-qc
 GET /reports/annotation-qc/{report_id}
@@ -865,9 +865,16 @@ GET /reports/annotation-qc/{report_id}/findings
   List reports, and return one report's summary and findings, within the caller's
   scope.
 
+GET /admin/jobs
+  Global-admin request that lists jobs newest first, one page at a time. Filters
+  select jobs by status, type, source, group, requester, the job that queued them,
+  and when they were created or completed.
+
 GET /admin/jobs/{job_id}
-  Returns queued/running/succeeded/failed status, progress, counts,
-  warnings/errors, and links to outputs where applicable.
+  Global-admin request that returns queued/running/succeeded/failed status,
+  parameters, progress, counts, warnings/errors, and links to outputs where
+  applicable. It also returns when the job was sent to a worker, the jobs that
+  queued it, and its follow-ups.
 ```
 
 Job handlers should be idempotent where practical and designed for retry without
@@ -1086,7 +1093,7 @@ Semantic validation of client writes is synchronous, as described under Validati
 Stored annotations can still have issues, from GPAD imports or from later reference data
 refreshes, so an `annotation_qc_report` job validates every active annotation in its
 scope (all groups or one owning group) with the same checks, in batches read without
-locks. Admins start reports through the API, and the scheduler runs an all-groups
+locks. Global admins start reports through the API, and the scheduler runs an all-groups
 report nightly. A report keeps one finding per annotation with issues, and counts by
 group and issue type. Duplicates are reported per annotation, each listing its peers:
 because reference overlap is not transitive for multi-reference annotations, reports

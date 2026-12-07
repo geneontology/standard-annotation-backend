@@ -162,7 +162,7 @@ ANNOTATION_REFRESH_EXAMPLES: dict[str, Example] = {
 
 QC_REPORT_EXAMPLES: dict[str, Example] = {
     "all-groups": {
-        "summary": "Report on every group (global admins)",
+        "summary": "Report on every group",
         "value": {},
     },
     "one-group": {

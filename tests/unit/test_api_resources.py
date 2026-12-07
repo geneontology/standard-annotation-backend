@@ -7,7 +7,6 @@ from standard_annotation_backend.api.models import (
     AnnotationCommentResource,
     AnnotationResource,
     AnnotationVersionResource,
-    JobResource,
     TokenContextResource,
     TokenCreatedResponse,
     TokenResource,
@@ -17,14 +16,12 @@ from standard_annotation_backend.domain.auth import (
     AuthorizationRole,
     AuthorizationScope,
 )
-from standard_annotation_backend.domain.jobs import JobStatus, JobType
 from standard_annotation_backend.domain.tokens import TokenMetadata
 from standard_annotation_backend.services.annotation_service import (
     AnnotationVersion,
     CurrentAnnotation,
 )
 from standard_annotation_backend.services.comment_service import AnnotationComment
-from standard_annotation_backend.services.job_service import Job
 from standard_annotation_backend.services.token_service import (
     CreatedToken,
     TokenContext,
@@ -61,40 +58,6 @@ def test_annotation_resource_carries_current_annotation_fields(
         "created_at": "2026-09-01T12:00:00Z",
         "updated_at": "2026-09-02T12:00:00Z",
         "annotation": validated_annotation.model_dump(mode="json"),
-    }
-
-
-def test_job_resource_omits_worker_parameters() -> None:
-    """A job response reports status and results but not worker parameters."""
-    job = Job(
-        job_id=_ID_1,
-        job_type=JobType.ONTOLOGY_REFRESH,
-        status=JobStatus.SUCCEEDED,
-        requested_by="curator",
-        parameters={"secret": "value"},
-        progress={"phase": "done"},
-        warnings=("careful",),
-        result={"unchanged": False},
-        error=None,
-        created_at=_CREATED,
-        updated_at=_UPDATED,
-        started_at=_CREATED,
-        completed_at=_UPDATED,
-    )
-
-    assert JobResource.from_service(job).model_dump(mode="json") == {
-        "job_id": str(_ID_1),
-        "job_type": "ontology_refresh",
-        "status": "succeeded",
-        "requested_by": "curator",
-        "progress": {"phase": "done"},
-        "warnings": ["careful"],
-        "result": {"unchanged": False},
-        "error": None,
-        "created_at": "2026-09-01T12:00:00Z",
-        "updated_at": "2026-09-02T12:00:00Z",
-        "started_at": "2026-09-01T12:00:00Z",
-        "completed_at": "2026-09-02T12:00:00Z",
     }
 
 

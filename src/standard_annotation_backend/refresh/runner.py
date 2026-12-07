@@ -8,8 +8,8 @@ unit of work, calls the kind's `apply`, records the job's success with its
 result and final progress, and commits once. What a refresh stores and the
 record that it succeeded therefore commit together: a job that stops partway
 leaves nothing behind and runs again from the start. Jobs that `apply` queued,
-such as a term replacement job after an ontology activation, are sent to workers
-after the commit.
+such as a term replacement job after an ontology activation, are linked to the
+refresh in the same transaction and sent to workers after the commit.
 
 Celery can deliver one task message more than once. SABE acknowledges messages
 only after a task finishes (`task_acks_late`), so if a worker stops mid-task the
@@ -231,6 +231,9 @@ class RefreshRunner:
 
         with self._unit_of_work_factory() as unit_of_work:
             outcome = kind.apply(unit_of_work, job, document, report)
+            # Linked in the same transaction as the success, so the links
+            # commit exactly when the success does.
+            unit_of_work.jobs.add_follow_ups(job.job_id, outcome.follow_ups)
             self._jobs.record_success(
                 unit_of_work,
                 job.job_id,

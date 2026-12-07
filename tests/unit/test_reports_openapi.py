@@ -5,7 +5,7 @@ import pytest
 from standard_annotation_backend.domain.qc_reports import ISSUE_TYPES
 from standard_annotation_backend.main import app
 
-START = "/reports/annotation-qc"
+LIST = "/reports/annotation-qc"
 SUMMARY = "/reports/annotation-qc/{report_id}"
 FINDINGS = "/reports/annotation-qc/{report_id}/findings"
 
@@ -13,21 +13,6 @@ FINDINGS = "/reports/annotation-qc/{report_id}/findings"
 @pytest.fixture(scope="module")
 def schema() -> dict:
     return app.openapi()
-
-
-def test_starting_a_report_returns_202_with_the_job(schema: dict) -> None:
-    """The start route documents its job response, body, and errors."""
-    operation = schema["paths"][START]["post"]
-
-    assert operation["tags"] == ["reports"]
-    assert operation["responses"]["202"]["content"]["application/json"]["schema"] == {
-        "$ref": "#/components/schemas/JobResource"
-    }
-    assert operation["requestBody"]["content"]["application/json"]["schema"] == {
-        "$ref": "#/components/schemas/QcReportRequest"
-    }
-    assert set(operation["responses"]) == {"202", "401", "403", "422", "500", "503"}
-    assert "`dispatch_failed`" in operation["description"]
 
 
 @pytest.mark.parametrize(
@@ -94,7 +79,7 @@ def test_the_issue_type_filter_is_an_enum_with_titles_and_links(schema: dict) ->
 
 def test_reports_are_listed_with_status_and_paging_parameters(schema: dict) -> None:
     """The list route documents its parameters, page schema, and errors."""
-    operation = schema["paths"][START]["get"]
+    operation = schema["paths"][LIST]["get"]
 
     assert operation["tags"] == ["reports"]
     assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {

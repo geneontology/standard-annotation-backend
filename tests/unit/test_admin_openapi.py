@@ -79,6 +79,7 @@ def test_job_resource_documents_exact_fields_and_vocabulary(schema: dict) -> Non
         "job_type",
         "status",
         "requested_by",
+        "parameters",
         "progress",
         "warnings",
         "result",
@@ -87,6 +88,9 @@ def test_job_resource_documents_exact_fields_and_vocabulary(schema: dict) -> Non
         "updated_at",
         "started_at",
         "completed_at",
+        "sent_at",
+        "queued_by",
+        "follow_ups",
     }
     assert set(resource["required"]) == set(resource["properties"])
     assert schema["components"]["schemas"]["JobType"]["enum"] == [
@@ -163,3 +167,63 @@ def test_cutover_requires_a_source_key_and_documents_conflict(schema: dict) -> N
     assert "group_sabe_managed" in refresh["responses"]["409"]["description"]
     assert "annotation_job_in_progress" in operation["responses"]["409"]["description"]
     assert "annotation_job_in_progress" in refresh["responses"]["409"]["description"]
+
+
+def test_starting_a_qc_report_returns_202_with_the_job(schema: dict) -> None:
+    """The QC report start route documents its job response, body, and errors."""
+    operation = schema["paths"]["/admin/annotation-qc-reports"]["post"]
+
+    assert operation["tags"] == ["admin operations"]
+    assert operation["responses"]["202"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/JobResource"
+    }
+    assert operation["requestBody"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/QcReportRequest"
+    }
+    assert set(operation["responses"]) == {"202", "401", "403", "422", "500", "503"}
+    assert "`dispatch_failed`" in operation["description"]
+    assert "global scope" in operation["description"]
+
+
+def test_job_list_documents_filters_paging_and_errors(schema: dict) -> None:
+    """The job list route documents its filters, paging, page schema, and errors."""
+    operation = schema["paths"]["/admin/jobs"]["get"]
+
+    assert operation["tags"] == ["admin operations"]
+    assert operation["security"] == [{"Bearer": []}]
+    assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/JobPageResponse"
+    }
+    assert set(operation["responses"]) == {"200", "401", "403", "422", "500", "503"}
+    assert "`unknown_query_parameter`" in operation["responses"]["422"]["description"]
+    assert "`invalid_cursor`" in operation["responses"]["422"]["description"]
+    parameters = {parameter["name"]: parameter for parameter in operation["parameters"]}
+    assert set(parameters) == {
+        "status",
+        "job_type",
+        "source_key",
+        "group_key",
+        "requested_by",
+        "queued_by",
+        "created_after",
+        "created_before",
+        "completed_after",
+        "completed_before",
+        "limit",
+        "cursor",
+        "include_total",
+    }
+    for name, enum in (("status", "JobStatus"), ("job_type", "JobType")):
+        assert {
+            "type": "array",
+            "items": {"$ref": f"#/components/schemas/{enum}"},
+        } in parameters[name]["schema"]["anyOf"]
+    for name in (
+        "created_after",
+        "created_before",
+        "completed_after",
+        "completed_before",
+    ):
+        options = parameters[name]["schema"]["anyOf"]
+        assert {"type": "string", "format": "date-time"} in options
+        assert {"type": "string", "format": "duration"} in options

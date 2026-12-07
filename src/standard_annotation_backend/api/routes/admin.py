@@ -1,14 +1,20 @@
-"""Expose global-admin operations: reference data refreshes and job status."""
+"""Expose the operations that only global admins may perform.
 
+These routes refresh reference data, start annotation QC reports, and read and
+list jobs.
+"""
+
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, status
+from fastapi import APIRouter, Body, Depends, Query, status
 
 from standard_annotation_backend.api.dependencies import (
     get_authenticated_context,
     get_job_service,
     get_unit_of_work_factory,
+    only_query_parameters,
 )
 from standard_annotation_backend.api.errors import (
     BEARER_ERRORS,
@@ -19,10 +25,14 @@ from standard_annotation_backend.api.examples import (
     ANNOTATION_REFRESH_EXAMPLES,
     ENTITY_REFRESH_EXAMPLES,
     ONTOLOGY_REFRESH_EXAMPLES,
+    QC_REPORT_EXAMPLES,
 )
 from standard_annotation_backend.api.models import (
     AnnotationCutoverRequest,
+    JobListQuery,
+    JobPageResponse,
     JobResource,
+    QcReportRequest,
     RefreshJobsResource,
     RefreshRequest,
 )
@@ -31,16 +41,23 @@ from standard_annotation_backend.domain.annotation_management import (
     AnnotationJobInProgressError,
     GroupSabeManagedError,
 )
+from standard_annotation_backend.domain.annotation_search import (
+    UnknownQueryParameterError,
+)
 from standard_annotation_backend.domain.auth import (
     RequestContext,
 )
 from standard_annotation_backend.domain.jobs import JobNotFoundError
+from standard_annotation_backend.domain.pagination import InvalidCursorError
 from standard_annotation_backend.domain.refresh import (
     RefreshKindName,
     UnknownSourceError,
 )
 from standard_annotation_backend.persistence.unit_of_work import UnitOfWorkFactory
 from standard_annotation_backend.services.job_service import JobService
+from standard_annotation_backend.services.qc_report_start_service import (
+    QcReportStartService,
+)
 from standard_annotation_backend.services.refresh_start_service import (
     RefreshStartService,
 )
@@ -75,6 +92,17 @@ def get_refresh_start_service(
         unit_of_work_factory,
         get_settings().sources,
         lambda job: tasks.dispatch_job(job),
+    )
+
+
+def get_qc_report_start_service(
+    unit_of_work_factory: Annotated[
+        UnitOfWorkFactory, Depends(get_unit_of_work_factory)
+    ],
+) -> QcReportStartService:
+    """Create the service that starts QC reports for one request."""
+    return QcReportStartService(
+        unit_of_work_factory, lambda job: tasks.dispatch_job(job)
     )
 
 
@@ -253,14 +281,71 @@ def cut_over_annotations(
     return RefreshJobsResource(jobs=[JobResource.from_service(job)])
 
 
+@router.post(
+    "/annotation-qc-reports",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=JobResource,
+    responses=error_responses(RequestValidationFailedError),
+    summary="Start an annotation QC report",
+    description=(
+        "Validate every active annotation in the report's scope with the same "
+        "checks as writes, and keep one finding for each annotation with issues. "
+        "Send {} to report on all groups, or "
+        '{"owning_group_id": "<group>"} for one group. If a report of the same '
+        "scope is already queued, that report is returned instead of a new one. "
+        "If the report cannot be sent to a worker and no earlier send of it "
+        "succeeded, it is returned failed with failure code `dispatch_failed`. "
+        "Requires the admin role with global scope."
+    ),
+    response_description="The created or reused report job",
+)
+def start_qc_report(
+    request: Annotated[QcReportRequest, Body(openapi_examples=QC_REPORT_EXAMPLES)],
+    service: Annotated[QcReportStartService, Depends(get_qc_report_start_service)],
+    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+) -> JobResource:
+    """Start a QC report, or return the queued report of the same scope."""
+    return JobResource.from_service(service.start(context, request.owning_group_id))
+
+
+@router.get(
+    "/jobs",
+    response_model=JobPageResponse,
+    dependencies=[Depends(only_query_parameters(JobListQuery))],
+    responses=error_responses(
+        UnknownQueryParameterError, InvalidCursorError, RequestValidationFailedError
+    ),
+    summary="List jobs",
+    description=(
+        "List jobs newest first. Filters combine with AND. Repeat `status` or "
+        "`job_type` to match any of several values. To read the next page, pass "
+        "`next_cursor` back as `cursor`. Requires the admin role with global "
+        "scope."
+    ),
+    response_description="One page of jobs",
+)
+def list_jobs(
+    service: Annotated[JobService, Depends(get_job_service)],
+    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    query: Annotated[JobListQuery, Query()],
+) -> JobPageResponse:
+    """Return one page of matching jobs, newest first, to a global admin."""
+    return JobPageResponse.from_service(
+        service.list(
+            context, query.to_filters(datetime.now(UTC)), query.to_page_request()
+        )
+    )
+
+
 @router.get(
     "/jobs/{job_id}",
     response_model=JobResource,
     responses=error_responses(JobNotFoundError, RequestValidationFailedError),
     summary="Read a job",
     description=(
-        "Return a job's status, progress, warnings, and result. Requires the "
-        "admin role with global scope."
+        "Return a job's status, parameters, progress, warnings, and result. Also "
+        "return when it was sent to a worker, the jobs that queued it, and its "
+        "follow-ups. Requires the admin role with global scope."
     ),
     response_description="The job's current state",
 )

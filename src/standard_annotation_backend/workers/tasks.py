@@ -39,7 +39,9 @@ from celery.exceptions import Reject, Retry
 from standard_annotation_backend.domain.auth import system_context
 from standard_annotation_backend.domain.refresh import RefreshKindName
 from standard_annotation_backend.services.job_service import Job
-from standard_annotation_backend.services.qc_report_service import QcReportService
+from standard_annotation_backend.services.qc_report_start_service import (
+    QcReportStartService,
+)
 from standard_annotation_backend.services.refresh_start_service import (
     RefreshStartService,
 )
@@ -156,7 +158,7 @@ def schedule_qc_report(task: Task) -> None:
     failure_type: str | None = None
     try:
         with worker_runtime() as runtime:
-            QcReportService(runtime.unit_of_work_factory, dispatch_job).start(
+            QcReportStartService(runtime.unit_of_work_factory, dispatch_job).start(
                 system_context("scheduler"), None
             )
     except Exception as error:

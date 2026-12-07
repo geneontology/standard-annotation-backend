@@ -1,6 +1,7 @@
 """Verify starting QC reports and reading them within each reader's scope."""
 
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -28,6 +29,7 @@ from standard_annotation_backend.services.job_service import Job
 from standard_annotation_backend.workers import tasks
 
 PATH = "/reports/annotation-qc"
+START_PATH = "/admin/annotation-qc-reports"
 
 
 @pytest.fixture
@@ -81,7 +83,7 @@ def _run(
 
 def _start(client: TestClient, body: dict[str, object]) -> UUID:
     """Start a report as the client's identity and return its ID."""
-    response = client.post(PATH, json=body)
+    response = client.post(START_PATH, json=body)
     assert response.status_code == status.HTTP_202_ACCEPTED
     return UUID(response.json()["job_id"])
 
@@ -117,7 +119,7 @@ def completed_report(
             actor_id="curator",
         )
         session.commit()
-    response = integration_api_client.post(PATH, json={})
+    response = integration_api_client.post(START_PATH, json={})
     assert response.status_code == status.HTTP_202_ACCEPTED
     report_id = UUID(response.json()["job_id"])
     _run(unit_of_work_factory, database_engine, report_id)
@@ -128,13 +130,14 @@ def test_a_global_admin_starts_reports_that_join_the_queued_one(
     integration_api_client: TestClient, sent: list[UUID]
 ) -> None:
     """Starting twice for one scope returns the same queued job; another scope is new."""
-    first = integration_api_client.post(PATH, json={})
-    again = integration_api_client.post(PATH, json={})
-    group = integration_api_client.post(PATH, json={"owning_group_id": "MGI"})
+    first = integration_api_client.post(START_PATH, json={})
+    again = integration_api_client.post(START_PATH, json={})
+    group = integration_api_client.post(START_PATH, json={"owning_group_id": "MGI"})
 
     assert first.status_code == status.HTTP_202_ACCEPTED
     assert first.json()["job_type"] == "annotation_qc_report"
     assert first.json()["status"] == "queued"
+    assert (first.json()["queued_by"], first.json()["follow_ups"]) == ([], [])
     assert again.json()["job_id"] == first.json()["job_id"]
     assert group.json()["job_id"] != first.json()["job_id"]
     scope = integration_api_client.get(f"{PATH}/{group.json()['job_id']}").json()
@@ -147,39 +150,32 @@ def test_a_global_admin_starts_reports_that_join_the_queued_one(
 
 
 @pytest.mark.parametrize(
-    ("role", "scope", "body", "expected"),
+    ("role", "scope", "body"),
     [
-        ("admin", "group", {}, status.HTTP_202_ACCEPTED),
-        ("admin", "self", {"owning_group_id": "MGI"}, status.HTTP_202_ACCEPTED),
-        ("admin", "group", {"owning_group_id": "RGD"}, status.HTTP_403_FORBIDDEN),
-        ("edit", "global", {}, status.HTTP_403_FORBIDDEN),
-        ("read", "global", {}, status.HTTP_403_FORBIDDEN),
+        ("admin", "group", {}),
+        ("admin", "group", {"owning_group_id": "MGI"}),
+        ("admin", "self", {"owning_group_id": "MGI"}),
+        ("edit", "global", {}),
+        ("read", "global", {}),
     ],
 )
-def test_only_admins_start_reports_and_group_admins_only_for_their_group(
+def test_only_global_admins_start_reports(
     integration_api_client: TestClient,
     sent: list[UUID],
     role: str,
     scope: str,
     body: dict[str, object],
-    expected: int,
 ) -> None:
-    """Only admins start reports, and a group-restricted admin reports on its group.
+    """Only a global admin may start a report, even for the caller's own group.
 
-    Its report covers its own group whether or not it names it; naming another
-    group, or starting without the admin role, is forbidden and dispatches nothing.
+    A refused request sends nothing to a worker.
     """
     _use(role, scope)
-    response = integration_api_client.post(PATH, json=body)
+    response = integration_api_client.post(START_PATH, json=body)
 
-    assert response.status_code == expected
-    if expected == status.HTTP_202_ACCEPTED:
-        report = integration_api_client.get(f"{PATH}/{response.json()['job_id']}")
-        assert report.json()["owning_group_id"] == "MGI"
-        assert len(sent) == 1
-    else:
-        assert response.json()["error"]["code"] == "permission_denied"
-        assert sent == []
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert response.json()["error"]["code"] == "permission_denied"
+    assert sent == []
 
 
 def test_the_summary_reports_versions_and_counts_by_type_and_group(
@@ -383,7 +379,7 @@ def test_unfinished_reports_have_no_findings_and_other_ids_are_not_found(
 
     An unknown ID and the ID of a job that is not a QC report both return 404.
     """
-    queued = integration_api_client.post(PATH, json={}).json()["job_id"]
+    queued = integration_api_client.post(START_PATH, json={}).json()["job_id"]
     other_job = create_job(
         unit_of_work_factory,
         job_type=JobType.RULES_REFRESH,
@@ -417,7 +413,7 @@ def test_a_report_finishing_during_a_read_never_yields_an_empty_page(
 
     The read returns the older report's findings or `410`.
     """
-    newer = UUID(integration_api_client.post(PATH, json={}).json()["job_id"])
+    newer = UUID(integration_api_client.post(START_PATH, json={}).json()["job_id"])
     original = QcReportRepository.has_newer_report
     finished: list[bool] = []
 
@@ -541,6 +537,48 @@ def test_readers_list_all_groups_reports_and_their_own_groups(
         str(mgi),
     }
     assert visible["total"] == 2
+
+
+def test_a_group_admin_reads_reports_exactly_as_a_group_reader_does(
+    integration_api_client: TestClient, completed_report: UUID
+) -> None:
+    """An admin with group scope lists and reads reports like a reader of that group.
+
+    Both see the all-groups report and their own group's, and nothing of another
+    group's. Counts and findings cover only their own group.
+    """
+    mgi = _start(integration_api_client, {"owning_group_id": "MGI"})
+    _start(integration_api_client, {"owning_group_id": "RGD"})
+
+    def read_reports() -> dict[str, Any]:
+        return {
+            "listing": integration_api_client.get(
+                PATH, params={"include_total": "true"}
+            ).json(),
+            "summary": integration_api_client.get(f"{PATH}/{completed_report}").json(),
+            "findings": integration_api_client.get(
+                f"{PATH}/{completed_report}/findings",
+                params={"include_total": "true"},
+            ).json(),
+        }
+
+    _use("read", "group")
+    as_reader = read_reports()
+    _use("admin", "group")
+    as_admin = read_reports()
+
+    assert as_admin == as_reader
+    assert {item["report_id"] for item in as_admin["listing"]["items"]} == {
+        str(completed_report),
+        str(mgi),
+    }
+    assert as_admin["listing"]["total"] == 2
+    assert set(as_admin["summary"]["by_group"]) == {"MGI"}
+    assert as_admin["summary"]["annotations_with_issues"] == 2
+    assert as_admin["findings"]["total"] == 2
+    assert {item["owning_group_id"] for item in as_admin["findings"]["items"]} == {
+        "MGI"
+    }
 
 
 def test_the_report_list_filters_by_status_and_pages(
@@ -673,7 +711,7 @@ def test_a_report_scope_with_surrounding_whitespace_is_rejected(
     integration_api_client: TestClient, sent: list[UUID], group: str
 ) -> None:
     """A padded group key is invalid input, so no unreadable report scope is stored."""
-    response = integration_api_client.post(PATH, json={"owning_group_id": group})
+    response = integration_api_client.post(START_PATH, json={"owning_group_id": group})
     listing = integration_api_client.get(PATH, params={"include_total": "true"})
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -696,7 +734,7 @@ def test_a_new_report_that_cannot_be_sent_is_returned_failed(
 
     monkeypatch.setattr(tasks, "dispatch_job", fail)
 
-    response = integration_api_client.post(PATH, json={})
+    response = integration_api_client.post(START_PATH, json={})
 
     assert response.status_code == status.HTTP_202_ACCEPTED
     failed = response.json()
@@ -706,7 +744,7 @@ def test_a_new_report_that_cannot_be_sent_is_returned_failed(
     assert "secret" not in response.text
 
     monkeypatch.setattr(tasks, "dispatch_job", lambda _job: None)
-    again = integration_api_client.post(PATH, json={})
+    again = integration_api_client.post(START_PATH, json={})
 
     assert again.json()["status"] == "queued"
     assert again.json()["job_id"] != failed["job_id"]
@@ -721,13 +759,13 @@ def test_a_joined_report_that_cannot_be_sent_stays_queued(
 
     The earlier send put it in the broker, so a worker will still run it.
     """
-    first = integration_api_client.post(PATH, json={})
+    first = integration_api_client.post(START_PATH, json={})
 
     def fail(_job: Job) -> None:
         raise ConnectionError("broker unavailable")
 
     monkeypatch.setattr(tasks, "dispatch_job", fail)
-    again = integration_api_client.post(PATH, json={})
+    again = integration_api_client.post(START_PATH, json={})
 
     assert again.json()["job_id"] == first.json()["job_id"]
     assert again.json()["status"] == "queued"

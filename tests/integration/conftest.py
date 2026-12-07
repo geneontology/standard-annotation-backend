@@ -137,6 +137,7 @@ APPLICATION_TABLES = (
     "qc_report_finding",
     "qc_report_group_count",
     "qc_report_issue_count",
+    "job_follow_up",
     "job",
 )
 

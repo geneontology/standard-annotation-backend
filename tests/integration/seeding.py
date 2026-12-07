@@ -27,7 +27,7 @@ from standard_annotation_backend.domain.annotations import (
     new_annotation_id,
 )
 from standard_annotation_backend.domain.audit import AuditAction
-from standard_annotation_backend.domain.jobs import JobType
+from standard_annotation_backend.domain.jobs import JobStatus, JobType
 from standard_annotation_backend.domain.ontology import SUBCLASS_PREDICATE
 from standard_annotation_backend.domain.refresh import RULES_SOURCE_KEY, RefreshKindName
 from standard_annotation_backend.domain.schema_artifacts import SCHEMA_PACKAGE_VERSION
@@ -190,6 +190,63 @@ def create_job(
         job = job_from_record(record)
         uow.commit()
     return job
+
+
+def store_job(
+    session_factory: sessionmaker[Session],
+    *,
+    created_at: datetime,
+    job_type: JobType = JobType.ONTOLOGY_REFRESH,
+    status: JobStatus = JobStatus.QUEUED,
+    parameters: dict[str, object] | None = None,
+    requested_by: str = "scheduler",
+    completed_at: datetime | None = None,
+    job_id: UUID | None = None,
+) -> UUID:
+    """Write a job record in the given state, then commit.
+
+    The record satisfies the job table's lifecycle check constraint. A running or
+    succeeded job has `started_at` equal to `created_at`. A succeeded or failed job
+    has `completed_at` equal to `created_at` unless `completed_at` is given. The
+    helper writes no audit event.
+
+    Args:
+        session_factory: Factory for the session used to write the job.
+        created_at: When the job was created. `updated_at` is set to the same
+            time, or to the completion time for a succeeded or failed job.
+        job_type: Kind of job to store.
+        status: State to store the job in.
+        parameters: Parameters stored with the job. Defaults to `{}`.
+        requested_by: Actor recorded as requesting the job.
+        completed_at: When a succeeded or failed job completed. Defaults to
+            `created_at`. It is ignored for a job that has not finished.
+        job_id: ID to give the job. Defaults to a new random ID.
+
+    Returns:
+        The stored job's ID.
+    """
+    stored_id = uuid4() if job_id is None else job_id
+    finished = status in {JobStatus.SUCCEEDED, JobStatus.FAILED}
+    finished_at = (completed_at or created_at) if finished else None
+    record = JobRecord(
+        job_id=stored_id,
+        job_type=job_type,
+        status=status,
+        requested_by=requested_by,
+        parameters=parameters or {},
+        created_at=created_at,
+        updated_at=finished_at or created_at,
+        started_at=(
+            created_at if status in {JobStatus.RUNNING, JobStatus.SUCCEEDED} else None
+        ),
+        completed_at=finished_at,
+        result={} if status is JobStatus.SUCCEEDED else None,
+        error="failed" if status is JobStatus.FAILED else None,
+    )
+    with session_factory() as session:
+        session.add(record)
+        session.commit()
+    return stored_id
 
 
 SHIPPED_SOURCES = RefreshSources(

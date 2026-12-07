@@ -2,26 +2,28 @@
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import UUID
 
 from standard_annotation_backend.domain.audit import AuditAction
 from standard_annotation_backend.domain.auth import (
-    AuthorizationScope,
+    AuthorizationContext,
     PermissionAction,
-    PermissionDeniedError,
     RequestContext,
     authorize_role,
 )
 from standard_annotation_backend.domain.jobs import (
     TERMINAL_JOB_STATUSES,
     JobFailureCode,
+    JobFilters,
+    JobLinks,
     JobNotFoundError,
     JobStatus,
     JobType,
     dispatch_failure_message,
 )
+from standard_annotation_backend.domain.pagination import CursorKind, PageRequest
 from standard_annotation_backend.persistence.models import JobRecord
 from standard_annotation_backend.persistence.repositories import (
     InvalidJobTransitionError,
@@ -31,6 +33,7 @@ from standard_annotation_backend.persistence.unit_of_work import (
     UnitOfWorkFactory,
 )
 from standard_annotation_backend.services.audit_service import AuditService
+from standard_annotation_backend.services.pagination import ResultPage
 
 __all__ = ["InvalidJobTransitionError", "Job", "JobService"]
 
@@ -41,7 +44,16 @@ MAX_AUDITED_FAILURE_ISSUES = 10
 
 @dataclass(frozen=True, slots=True)
 class Job:
-    """Represent job state returned by `JobService` operations."""
+    """Represent job state returned by `JobService` operations.
+
+    Attributes:
+        sent_at: When the job was first sent to a worker successfully, or `None`
+            if no send has succeeded.
+        links: The jobs this job queued or joined as follow-ups, and the jobs that
+            queued or joined it. `None` means the links were not loaded, which is
+            the case for jobs that workers read. `JobService.get`,
+            `JobService.list`, and `JobService.send` load them.
+    """
 
     job_id: UUID
     job_type: JobType
@@ -56,10 +68,17 @@ class Job:
     updated_at: datetime
     started_at: datetime | None
     completed_at: datetime | None
+    sent_at: datetime | None
+    links: JobLinks | None = None
 
 
-def job_from_record(record: JobRecord) -> Job:
-    """Convert a stored job record to a service result."""
+def job_from_record(record: JobRecord, links: JobLinks | None = None) -> Job:
+    """Convert a stored job record to a service result.
+
+    Args:
+        record: The stored job.
+        links: The job's follow-up links, if the caller loaded them.
+    """
     return Job(
         job_id=record.job_id,
         job_type=record.job_type,
@@ -74,6 +93,8 @@ def job_from_record(record: JobRecord) -> Job:
         updated_at=record.updated_at,
         started_at=record.started_at,
         completed_at=record.completed_at,
+        sent_at=record.sent_at,
+        links=links,
     )
 
 
@@ -84,16 +105,62 @@ class JobService:
         self._unit_of_work_factory = unit_of_work_factory
 
     def get(self, context: RequestContext, job_id: UUID) -> Job:
-        """Return a job when the caller has the admin role and global scope."""
+        """Return a job, with its links, when the caller is a global admin.
+
+        The role check runs before the lookup, so a denied caller cannot tell
+        whether the job exists.
+
+        Raises:
+            PermissionDeniedError: If the caller is not an admin with global scope.
+            JobNotFoundError: If the job does not exist.
+        """
         authorize_role(context, PermissionAction.JOB_READ)
-        if context.scope is not AuthorizationScope.GLOBAL:
-            raise PermissionDeniedError
 
         with self._unit_of_work_factory() as unit_of_work:
             record = unit_of_work.jobs.get(job_id)
             if record is None:
                 raise JobNotFoundError(job_id)
-            return job_from_record(record)
+            return _with_links(unit_of_work, job_from_record(record))
+
+    def list(
+        self,
+        context: AuthorizationContext,
+        filters: JobFilters,
+        page: PageRequest,
+    ) -> ResultPage[Job]:
+        """Return one page of the jobs that match `filters`, newest first.
+
+        Only a global admin may list jobs. Jobs created at the same moment are
+        listed larger job ID first. Each job includes its links. The page, its
+        total, and the links are read from one read-only snapshot of the database,
+        so they agree with each other even while other transactions change jobs.
+
+        Args:
+            context: The caller's authorization.
+            filters: Which jobs to include. See `JobFilters` for how they match.
+            page: Which page to return.
+
+        Raises:
+            InvalidCursorError: If the cursor is not one this list returned.
+            PermissionDeniedError: If the caller is not an admin with global scope.
+        """
+        authorize_role(context, PermissionAction.JOB_READ)
+        after = page.after(CursorKind.JOBS)
+        with self._unit_of_work_factory() as unit_of_work:
+            unit_of_work.use_read_only_snapshot()
+            records = unit_of_work.jobs.list_jobs(
+                filters,
+                after=after,
+                limit=page.limit,
+                include_total=page.include_total,
+            )
+            links = unit_of_work.jobs.links([record.job_id for record in records.items])
+            return ResultPage.from_page(
+                records,
+                lambda record: job_from_record(record, links[record.job_id]),
+                limit=page.limit,
+                kind=CursorKind.JOBS,
+            )
 
     def find(self, job_id: UUID) -> Job:
         """Return a job for trusted internal callers such as workers and the CLI.
@@ -158,7 +225,7 @@ class JobService:
             dispatch: Sends the job to a worker.
 
         Returns:
-            The job's state after sending.
+            The job's state after sending, with its links loaded.
 
         Raises:
             JobNotFoundError: If the job does not exist.
@@ -167,7 +234,7 @@ class JobService:
         with self._unit_of_work_factory() as unit_of_work:
             record = unit_of_work.jobs.lock(job.job_id)
             if record.status in TERMINAL_JOB_STATUSES:
-                return job_from_record(record)
+                return _with_links(unit_of_work, job_from_record(record))
             try:
                 dispatch(job)
             except Exception as error:
@@ -178,17 +245,23 @@ class JobService:
                     type(error).__name__,
                 )
                 if record.status is not JobStatus.QUEUED or record.sent_at is not None:
-                    return job_from_record(record)
-                failed = self.record_failure(
+                    return _with_links(unit_of_work, job_from_record(record))
+                failed = _with_links(
                     unit_of_work,
-                    job.job_id,
-                    error=dispatch_failure_message(job.job_type),
-                    failure_code=JobFailureCode.DISPATCH_FAILED,
+                    self.record_failure(
+                        unit_of_work,
+                        job.job_id,
+                        error=dispatch_failure_message(job.job_type),
+                        failure_code=JobFailureCode.DISPATCH_FAILED,
+                    ),
                 )
                 unit_of_work.commit()
                 return failed
-            sent = job_from_record(
-                unit_of_work.jobs.record_sent(job.job_id, now=datetime.now(UTC))
+            sent = _with_links(
+                unit_of_work,
+                job_from_record(
+                    unit_of_work.jobs.record_sent(job.job_id, now=datetime.now(UTC))
+                ),
             )
             unit_of_work.commit()
         return sent
@@ -340,6 +413,11 @@ class JobService:
                 details=audit_details,
             )
         return job_from_record(mutation.record)
+
+
+def _with_links(unit_of_work: SqlAlchemyUnitOfWork, job: Job) -> Job:
+    """Return `job` with its follow-up links read in the caller's transaction."""
+    return replace(job, links=unit_of_work.jobs.links([job.job_id])[job.job_id])
 
 
 def _audit_failure_details(details: dict[str, object]) -> dict[str, object]:

@@ -1,25 +1,36 @@
 """Persist durable asynchronous jobs in caller-managed transactions."""
 
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import cast, select
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Select, cast, select
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session
 
 from standard_annotation_backend.domain.jobs import (
     ACTIVE_JOB_STATUSES,
+    JobFilters,
+    JobLinks,
     JobNotFoundError,
     JobStatus,
     JobType,
 )
+from standard_annotation_backend.domain.pagination import SortValue
 from standard_annotation_backend.persistence.locks import (
     LockNamespace,
     acquire_transaction_lock,
 )
-from standard_annotation_backend.persistence.models import JobRecord
+from standard_annotation_backend.persistence.models import (
+    JobFollowUpRecord,
+    JobRecord,
+)
+from standard_annotation_backend.persistence.repositories.pagination import (
+    Page,
+    load_page,
+)
 
 
 def lock_job_record(session: Session, job_id: UUID) -> JobRecord | None:
@@ -92,6 +103,148 @@ class JobRepository:
         self.session.add(record)
         self.session.flush([record])
         return record
+
+    def add_follow_ups(self, job_id: UUID, follow_up_job_ids: Sequence[UUID]) -> None:
+        """Link a job to the follow-up jobs it queued or joined.
+
+        A pair that is already linked is left as it is. An empty sequence does nothing.
+
+        The foreign key checks lock the linked job rows with PostgreSQL's
+        `FOR KEY SHARE`. That lock does not conflict with the `FOR NO KEY UPDATE` lock
+        that progress updates take through `lock_job_record`. As a result, progress
+        updates on other connections do not wait for the transaction that inserts the
+        links.
+
+        Args:
+            job_id: The job that queued or joined the follow-ups.
+            follow_up_job_ids: The follow-up jobs, which must already exist.
+        """
+        if not follow_up_job_ids:
+            return
+        self.session.execute(
+            insert(JobFollowUpRecord)
+            .values(
+                [
+                    {"job_id": job_id, "follow_up_job_id": follow_up_job_id}
+                    for follow_up_job_id in follow_up_job_ids
+                ]
+            )
+            .on_conflict_do_nothing()
+        )
+
+    def links(self, job_ids: Collection[UUID]) -> dict[UUID, JobLinks]:
+        """Return the follow-up links of several jobs.
+
+        It runs two queries, whatever the number of jobs.
+
+        Args:
+            job_ids: The jobs to look up.
+
+        Returns:
+            One entry for each requested ID. A job with no links has an empty
+            `JobLinks`. The IDs in each `JobLinks` are ordered by the linked job's
+            creation time, then by ID.
+        """
+        requested = list(job_ids)
+        if not requested:
+            return {}
+        queued_by: defaultdict[UUID, list[UUID]] = defaultdict(list)
+        follow_ups: defaultdict[UUID, list[UUID]] = defaultdict(list)
+        parents = select(
+            JobFollowUpRecord.follow_up_job_id, JobFollowUpRecord.job_id
+        ).join(JobRecord, JobRecord.job_id == JobFollowUpRecord.job_id)
+        for job_id, parent_id in self.session.execute(
+            parents.where(JobFollowUpRecord.follow_up_job_id.in_(requested)).order_by(
+                JobRecord.created_at, JobRecord.job_id
+            )
+        ):
+            queued_by[job_id].append(parent_id)
+        children = select(
+            JobFollowUpRecord.job_id, JobFollowUpRecord.follow_up_job_id
+        ).join(JobRecord, JobRecord.job_id == JobFollowUpRecord.follow_up_job_id)
+        for job_id, child_id in self.session.execute(
+            children.where(JobFollowUpRecord.job_id.in_(requested)).order_by(
+                JobRecord.created_at, JobRecord.job_id
+            )
+        ):
+            follow_ups[job_id].append(child_id)
+        return {
+            job_id: JobLinks(
+                queued_by=tuple(queued_by[job_id]),
+                follow_ups=tuple(follow_ups[job_id]),
+            )
+            for job_id in requested
+        }
+
+    def list_jobs(
+        self,
+        filters: JobFilters,
+        *,
+        after: tuple[SortValue, ...] | None,
+        limit: int,
+        include_total: bool,
+    ) -> Page[JobRecord]:
+        """Return one page of the jobs that match the filters, newest first.
+
+        Jobs are ordered by creation time, then by job ID, both descending. Filters
+        combine with AND, and a filter with several values matches any of them. A job
+        that has not completed never matches a completion time filter.
+
+        Args:
+            filters: Which jobs to include.
+            after: The `(created_at, job_id)` of the last job on the previous
+                page, or `None` for the first page.
+            limit: The most jobs to return.
+            include_total: Whether to count every matching job.
+
+        Returns:
+            The page of job records, the position to continue from when more jobs
+            follow, and the total when `include_total` is set.
+        """
+        statement: Select[tuple[JobRecord]] = select(JobRecord)
+        if filters.statuses:
+            statement = statement.where(JobRecord.status.in_(filters.statuses))
+        if filters.job_types:
+            statement = statement.where(JobRecord.job_type.in_(filters.job_types))
+        if filters.source_key is not None:
+            statement = statement.where(
+                JobRecord.parameters["source_key"].astext == filters.source_key
+            )
+        if filters.group_key is not None:
+            statement = statement.where(
+                JobRecord.parameters["group_key"].astext == filters.group_key
+            )
+        if filters.requested_by is not None:
+            statement = statement.where(JobRecord.requested_by == filters.requested_by)
+        if filters.queued_by is not None:
+            statement = statement.where(
+                JobRecord.job_id.in_(
+                    select(JobFollowUpRecord.follow_up_job_id).where(
+                        JobFollowUpRecord.job_id == filters.queued_by
+                    )
+                )
+            )
+        if filters.created_after is not None:
+            statement = statement.where(JobRecord.created_at >= filters.created_after)
+        if filters.created_before is not None:
+            statement = statement.where(JobRecord.created_at < filters.created_before)
+        if filters.completed_after is not None:
+            statement = statement.where(
+                JobRecord.completed_at >= filters.completed_after
+            )
+        if filters.completed_before is not None:
+            statement = statement.where(
+                JobRecord.completed_at < filters.completed_before
+            )
+        return load_page(
+            self.session,
+            statement,
+            order_by=(JobRecord.created_at, JobRecord.job_id),
+            descending=True,
+            after=after,
+            limit=limit,
+            include_total=include_total,
+        )
 
     def lock_refresh_starts(self) -> None:
         """Make refresh job creation run one request at a time, for every kind.
