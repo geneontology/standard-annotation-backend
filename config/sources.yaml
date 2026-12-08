@@ -156,22 +156,27 @@ entities:
     type: https
     url: https://download.xenbase.org/xenbase/GenePageReports/GOBySpecies/xenbase_v2.0.xtrop.only.gpi.gz
 
-# WARNING: The current.geneontology.org sources are NOT good long-term sources. They are
-#          species-oriented and do not map 1:1 with owning groups. A better source would
-#          be the noctua_* files listed in
-#          https://release.geneontology.org/2026-05-19/products/upstream_and_raw_data/index.html
-#          Those files do cleanly map to groups, but they are not GPAD 2.0 conformant
-#          (despite what their headers say). For example, they use `contributor` as an
-#          annotation property key, but the GPAD 2.0 spec requires `contributor-id`.
-#          We also would need a process to keep those files updated more regularly.
-#          For now, these current.geneontology.org are used as a stopgap to allow SABE
-#          to be used for testing and development.
+# WARNING: The 2026-12-stopgap-editorial-gpad sources are NOT good long-term sources.
+#          They were produced in a one-off build process to enable a slightly more
+#          realistic set of annotations than the previously used GPAD files from
+#          current.geneontology.org. Besides not yet being part of an automated build
+#          process, one known limitation of these files is that they contain only
+#          annotations in `production` status. They also need a closer assessment of how
+#          closely they match the expectation of containing one (and only one) group's
+#          curated standard annotations.
+#
+#          See also:
+#          - https://github.com/geneontology/standard-annotation-backend/issues/105
 annotations:
   mgi:
     type: https
     group: http://informatics.jax.org
-    url: https://current.geneontology.org/annotations/gpad/MOUSE-mod.gpad.gz
+    url: https://skyhook.geneontology.io/2026-12-stopgap-editorial-gpad/noctua_mgi.gpad.gz
   wormbase:
     type: https
     group: http://www.wormbase.org
-    url: https://current.geneontology.org/annotations/gpad/CAEEL-mod.gpad.gz
+    url: https://skyhook.geneontology.io/2026-12-stopgap-editorial-gpad/noctua_wb.gpad.gz
+  zfin:
+    type: https
+    group: http://zfin.org
+    url: https://skyhook.geneontology.io/2026-12-stopgap-editorial-gpad/noctua_zfin.gpad.gz
