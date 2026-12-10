@@ -5,8 +5,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
-from fastapi.openapi.docs import get_swagger_ui_html
-from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from standard_annotation_backend.api.errors import (
@@ -14,6 +12,9 @@ from standard_annotation_backend.api.errors import (
     UnexpectedError,
     install_exception_handlers,
     sabe_error_response,
+)
+from standard_annotation_backend.api.pages import (
+    DEFAULT_CONTENT_SECURITY_POLICY,
 )
 from standard_annotation_backend.api.routes.admin import router as admin_router
 from standard_annotation_backend.api.routes.annotation_comments import (
@@ -25,16 +26,22 @@ from standard_annotation_backend.api.routes.annotation_versions import (
 from standard_annotation_backend.api.routes.annotations import (
     router as annotations_router,
 )
+from standard_annotation_backend.api.routes.api_docs import router as api_docs_router
 from standard_annotation_backend.api.routes.change_sets import (
     router as change_sets_router,
 )
-from standard_annotation_backend.api.routes.reports import router as reports_router
-from standard_annotation_backend.api.routes.token_management import (
-    router as token_management_router,
+from standard_annotation_backend.api.routes.qc_reports_page import (
+    router as qc_reports_page_router,
 )
-from standard_annotation_backend.api.routes.tokens import (
+from standard_annotation_backend.api.routes.reports import router as reports_router
+from standard_annotation_backend.api.routes.sessions import (
+    OAUTH_NEXT_COOKIE,
     OAUTH_STATE_COOKIE,
     secure_cookies,
+)
+from standard_annotation_backend.api.routes.sessions import router as sessions_router
+from standard_annotation_backend.api.routes.token_management import (
+    router as token_management_router,
 )
 from standard_annotation_backend.api.routes.tokens import router as tokens_router
 from standard_annotation_backend.config import get_settings
@@ -75,7 +82,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="Standard Annotation Backend",
-    description="""[Token Management](/token-management)""",
+    description="""[Token Management](/token-management) · [QC Reports](/qc-reports)""",
     openapi_tags=[
         {
             "name": "annotations",
@@ -106,6 +113,11 @@ app = FastAPI(
             "description": "Annotation QC reports: start and list them, and read "
             "their summaries and findings.",
         },
+        {
+            "name": "browser sessions",
+            "description": "Read and end the browser session that GitHub sign-in "
+            "creates.",
+        },
     ],
     version=get_application_version(),
     docs_url=None,
@@ -114,11 +126,14 @@ app = FastAPI(
 )
 install_exception_handlers(app)
 app.include_router(admin_router)
+app.include_router(api_docs_router)
 app.include_router(annotation_comments_router)
 app.include_router(annotation_versions_router)
 app.include_router(annotations_router)
 app.include_router(change_sets_router)
+app.include_router(qc_reports_page_router)
 app.include_router(reports_router)
+app.include_router(sessions_router)
 app.include_router(token_management_router)
 app.include_router(tokens_router)
 app.mount(
@@ -129,19 +144,23 @@ app.mount(
 
 
 @app.middleware("http")
-async def protect_token_management_responses(
+async def protect_browser_responses(
     request: Request,
     call_next: Callable[[Request], Awaitable[Response]],
 ) -> Response:
-    """Return safe responses for unexpected failures and protect token management.
+    """Return safe responses for unexpected failures and protect browser responses.
 
     An unexpected exception becomes a JSON `500 internal_error` response. Only the
     request method, the path without its query string, and the exception's type
     name are logged, because exception messages and tracebacks can carry secrets.
     The exception is not re-raised, so the server does not log it either.
 
-    Token-management responses are not cacheable and cannot supply referrer data.
-    OAuth callbacks also consume the browser's state cookie, including when an
+    Browser responses are those for sign-in, the session route, token management,
+    the QC reports page, `/docs`, and static assets. They are not cacheable. They
+    supply no referrer data and cannot be sniffed as another content type. Each
+    carries a Content Security Policy. A page that computes its own policy keeps
+    it, and every other response gets the default policy. OAuth callbacks also
+    consume the browser's state and destination cookies, including when an
     unexpected error occurs.
 
     Args:
@@ -149,7 +168,7 @@ async def protect_token_management_responses(
         call_next: Callable that runs the remaining middleware and route handler.
 
     Returns:
-        Response with token-management security headers and callback cleanup applied.
+        Response with security headers and callback cleanup applied.
     """
     path = request.url.path
     try:
@@ -170,44 +189,31 @@ async def protect_token_management_responses(
             response = sabe_error_response(UnexpectedError())
     if (
         path.startswith("/auth/github/")
+        or path == "/auth/session"
         or path.startswith("/assets/")
+        or path == "/docs"
         or path.startswith("/token-management")
+        or path == "/qc-reports"
         or path == "/tokens"
         or path.startswith("/tokens/")
     ):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'none'; script-src 'self'; style-src 'self'; "
-            "connect-src 'self'; img-src 'self'; base-uri 'none'; "
-            "form-action 'self'; frame-ancestors 'none'"
+        # A page that computes its own policy keeps it.
+        response.headers.setdefault(
+            "Content-Security-Policy", DEFAULT_CONTENT_SECURITY_POLICY
         )
     if path == "/auth/github/callback":
-        response.delete_cookie(
-            OAUTH_STATE_COOKIE,
-            path="/",
-            secure=secure_cookies(request),
-            httponly=True,
-            samesite="lax",
-        )
+        for cookie in (OAUTH_STATE_COOKIE, OAUTH_NEXT_COOKIE):
+            response.delete_cookie(
+                cookie,
+                path="/",
+                secure=secure_cookies(request),
+                httponly=True,
+                samesite="lax",
+            )
     return response
-
-
-@app.get("/docs", include_in_schema=False)
-def swagger_ui(request: Request) -> HTMLResponse:
-    """Return Swagger UI with SABE's packaged favicon."""
-    root_path = request.scope.get("root_path", "").rstrip("/")
-    openapi_url = app.openapi_url
-    if openapi_url is None:
-        raise RuntimeError("Swagger UI requires an OpenAPI URL")
-    return get_swagger_ui_html(
-        openapi_url=root_path + openapi_url,
-        title=f"{app.title} - Swagger UI",
-        swagger_favicon_url=root_path + "/assets/favicon.svg",
-        init_oauth=app.swagger_ui_init_oauth,
-        swagger_ui_parameters=app.swagger_ui_parameters,
-    )
 
 
 @app.get("/health")

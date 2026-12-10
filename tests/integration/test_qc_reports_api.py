@@ -8,20 +8,19 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 from refresh_helpers import build_scan_runner
+from request_contexts import use_context
 from seeding import create_job, insert_annotation
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from standard_annotation_backend.api.dependencies import get_authenticated_context
 from standard_annotation_backend.domain.annotations import Annotation
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.jobs import JobStatus, JobType
 from standard_annotation_backend.domain.pagination import CursorKind, encode_cursor
-from standard_annotation_backend.main import app
 from standard_annotation_backend.persistence.models import JobRecord
 from standard_annotation_backend.persistence.repositories import QcReportRepository
 from standard_annotation_backend.persistence.unit_of_work import UnitOfWorkFactory
@@ -49,15 +48,13 @@ def _use(role: str, scope: str, *, actor: str = "someone", group: str = "MGI") -
 
     `integration_api_client` restores its own identity when the test ends.
     """
-    context = RequestContext(
+    context = AuthorizationContext(
         actor_id=actor,
-        token_id=uuid4(),
-        token_name="Test",
         role=AuthorizationRole(role),
         scope=AuthorizationScope(scope),
         group_id=None if scope == "global" else group,
     )
-    app.dependency_overrides[get_authenticated_context] = lambda: context
+    use_context(context)
 
 
 def _annotation(**changes: object) -> Annotation:

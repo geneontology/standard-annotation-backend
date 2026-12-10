@@ -41,6 +41,10 @@ from standard_annotation_backend.domain.errors import (
     UnavailableError,
     UpstreamError,
 )
+from standard_annotation_backend.domain.sessions import (
+    GrantNotAvailableError,
+    GrantRequiredError,
+)
 from standard_annotation_backend.domain.validation import ValidationIssue
 from standard_annotation_backend.persistence.repositories.auth import (
     CredentialPersistenceError,
@@ -97,6 +101,20 @@ A route that requires a bearer token can reject it, deny the caller's role or
 scope, or fail to reach credential storage, before its own work begins. Like
 any route, it can also fail unexpectedly. Pass these to `error_responses`
 alongside the route's own errors.
+"""
+
+READ_ERRORS: tuple[type[SabeError], ...] = (
+    *BEARER_ERRORS,
+    GrantRequiredError,
+    GrantNotAvailableError,
+)
+"""Errors every read route can return before its own work begins.
+
+A read route accepts a bearer token or a browser session. A session request can
+also fail to choose a grant, or choose one the user does not hold. Pass these to
+each read route's own `error_responses`. A route's entry for a status replaces the
+router's entry, so the bearer errors are included to keep `permission_denied` in
+the `403` description.
 """
 
 

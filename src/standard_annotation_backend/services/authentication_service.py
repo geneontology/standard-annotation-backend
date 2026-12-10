@@ -6,9 +6,9 @@ from datetime import UTC, datetime
 from standard_annotation_backend.auth.secrets import API_TOKEN_PREFIX, digest_secret
 from standard_annotation_backend.domain.auth import (
     AuthenticationRequiredError,
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.persistence.unit_of_work import (
     UnitOfWorkFactory,
@@ -24,7 +24,7 @@ class AuthenticationService:
     def __init__(self, unit_of_work_factory: UnitOfWorkFactory) -> None:
         self._unit_of_work_factory = unit_of_work_factory
 
-    def authenticate(self, raw_token: str) -> RequestContext:
+    def authenticate(self, raw_token: str) -> AuthorizationContext:
         """Validate a bearer token and commit its last-use timestamp before returning.
 
         The token's original selection must still match its active assignment.
@@ -57,10 +57,8 @@ class AuthenticationService:
                 or token.selected_group_id != group_id
             ):
                 raise AuthenticationRequiredError
-            context = RequestContext(
+            context = AuthorizationContext(
                 actor_id=str(token.user_id),
-                token_id=token.token_id,
-                token_name=token.name,
                 role=AuthorizationRole(token.selected_role),
                 scope=AuthorizationScope(token.selected_scope),
                 group_id=token.selected_group_id,

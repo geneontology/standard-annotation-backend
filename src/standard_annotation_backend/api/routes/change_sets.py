@@ -8,9 +8,11 @@ from fastapi import APIRouter, Body, Depends, Response, status
 from standard_annotation_backend.api.dependencies import (
     get_authenticated_context,
     get_change_set_service,
+    get_reading_context,
 )
 from standard_annotation_backend.api.errors import (
     BEARER_ERRORS,
+    READ_ERRORS,
     RequestValidationFailedError,
     error_responses,
 )
@@ -31,7 +33,7 @@ from standard_annotation_backend.api.models import (
 from standard_annotation_backend.domain.annotations import (
     AnnotationNotFoundError,
 )
-from standard_annotation_backend.domain.auth import RequestContext
+from standard_annotation_backend.domain.auth import AuthorizationContext
 from standard_annotation_backend.domain.change_sets import (
     ChangeSetNotFoundError,
     ChangeSetStateError,
@@ -46,7 +48,6 @@ from standard_annotation_backend.services.change_set_service import ChangeSetSer
 router = APIRouter(
     prefix="/change-sets",
     tags=["change-sets"],
-    dependencies=[Depends(get_authenticated_context)],
     responses=error_responses(*BEARER_ERRORS),
 )
 
@@ -75,7 +76,7 @@ def propose_change_set(
     body: ChangeSetProposalRequest,
     response: Response,
     service: Annotated[ChangeSetService, Depends(get_change_set_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> ChangeSetResource:
     """Store a proposal without changing an annotation.
 
@@ -111,12 +112,16 @@ def propose_change_set(
 @router.get(
     "/{change_set_id}",
     response_model=ChangeSetResource,
-    responses=error_responses(ChangeSetNotFoundError, RequestValidationFailedError),
+    # Route-level entries replace the router's entries for the same status, so
+    # the bearer errors are listed again here, within the read errors.
+    responses=error_responses(
+        *READ_ERRORS, ChangeSetNotFoundError, RequestValidationFailedError
+    ),
 )
 def get_change_set(
     change_set_id: UUID,
     service: Annotated[ChangeSetService, Depends(get_change_set_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
 ) -> ChangeSetResource:
     """Read a proposal, its stored preview, and any completed review."""
     return ChangeSetResource.from_service(service.get(change_set_id, context=context))
@@ -138,7 +143,7 @@ def get_change_set(
 def preview_change_set(
     change_set_id: UUID,
     service: Annotated[ChangeSetService, Depends(get_change_set_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> ChangeSetPreviewResource:
     """Validate and store an advisory preview without accepting the proposal."""
     return ChangeSetPreviewResource.from_service(
@@ -164,7 +169,7 @@ def preview_change_set(
 def accept_change_set(
     change_set_id: UUID,
     service: Annotated[ChangeSetService, Depends(get_change_set_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
     body: Annotated[
         ChangeSetAcceptRequest | None,
         Body(openapi_examples=CHANGE_SET_ACCEPT_EXAMPLES),
@@ -200,7 +205,7 @@ def reject_change_set(
         Body(openapi_examples=CHANGE_SET_REJECT_EXAMPLES),
     ],
     service: Annotated[ChangeSetService, Depends(get_change_set_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> ChangeSetResource:
     """Reject a proposal with a required explanation from the reviewer."""
     return ChangeSetResource.from_service(

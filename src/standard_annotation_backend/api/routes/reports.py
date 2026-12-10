@@ -6,12 +6,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 
 from standard_annotation_backend.api.dependencies import (
-    get_authenticated_context,
+    get_reading_context,
     get_unit_of_work_factory,
     only_query_parameters,
 )
 from standard_annotation_backend.api.errors import (
     BEARER_ERRORS,
+    READ_ERRORS,
     RequestValidationFailedError,
     error_responses,
 )
@@ -25,7 +26,7 @@ from standard_annotation_backend.api.models import (
 from standard_annotation_backend.domain.annotation_search import (
     UnknownQueryParameterError,
 )
-from standard_annotation_backend.domain.auth import RequestContext
+from standard_annotation_backend.domain.auth import AuthorizationContext
 from standard_annotation_backend.domain.pagination import InvalidCursorError
 from standard_annotation_backend.domain.qc_reports import (
     QcReportFindingsExpiredError,
@@ -38,7 +39,6 @@ from standard_annotation_backend.services.qc_report_service import QcReportServi
 router = APIRouter(
     prefix="/reports",
     tags=["reports"],
-    dependencies=[Depends(get_authenticated_context)],
     responses=error_responses(*BEARER_ERRORS),
 )
 
@@ -55,9 +55,20 @@ def get_qc_report_service(
 @router.get(
     "/annotation-qc",
     response_model=QcReportPageResponse,
-    dependencies=[Depends(only_query_parameters(QcReportListQuery))],
+    # Authenticate before checking query parameters, so a request without
+    # credentials always gets 401. FastAPI caches the dependency for the
+    # request, so the `context` parameter reuses this result.
+    dependencies=[
+        Depends(get_reading_context),
+        Depends(only_query_parameters(QcReportListQuery)),
+    ],
+    # Route-level entries replace the router's entries for the same status, so
+    # the bearer errors are listed again here, within the read errors.
     responses=error_responses(
-        UnknownQueryParameterError, InvalidCursorError, RequestValidationFailedError
+        *READ_ERRORS,
+        UnknownQueryParameterError,
+        InvalidCursorError,
+        RequestValidationFailedError,
     ),
     summary="List QC reports",
     description=(
@@ -72,7 +83,7 @@ def get_qc_report_service(
 )
 def list_qc_reports(
     service: Annotated[QcReportService, Depends(get_qc_report_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
     query: Annotated[QcReportListQuery, Query()],
 ) -> QcReportPageResponse:
     """Return one page of the reports covering the caller's group."""
@@ -84,7 +95,11 @@ def list_qc_reports(
 @router.get(
     "/annotation-qc/{report_id}",
     response_model=QcReportResource,
-    responses=error_responses(QcReportNotFoundError, RequestValidationFailedError),
+    # Route-level entries replace the router's entries for the same status, so
+    # the bearer errors are listed again here, within the read errors.
+    responses=error_responses(
+        *READ_ERRORS, QcReportNotFoundError, RequestValidationFailedError
+    ),
     summary="Read a QC report",
     description=(
         "Return a report's status, scope, timing, the reference data versions "
@@ -96,7 +111,7 @@ def list_qc_reports(
 def read_qc_report(
     report_id: UUID,
     service: Annotated[QcReportService, Depends(get_qc_report_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
 ) -> QcReportResource:
     """Return a report's summary within the caller's groups."""
     return QcReportResource.from_service(service.summary(context, report_id))
@@ -105,8 +120,17 @@ def read_qc_report(
 @router.get(
     "/annotation-qc/{report_id}/findings",
     response_model=QcFindingPageResponse,
-    dependencies=[Depends(only_query_parameters(QcFindingQuery))],
+    # Authenticate before checking query parameters, so a request without
+    # credentials always gets 401. FastAPI caches the dependency for the
+    # request, so the `context` parameter reuses this result.
+    dependencies=[
+        Depends(get_reading_context),
+        Depends(only_query_parameters(QcFindingQuery)),
+    ],
+    # Route-level entries replace the router's entries for the same status, so
+    # the bearer errors are listed again here, within the read errors.
     responses=error_responses(
+        *READ_ERRORS,
         QcReportNotFoundError,
         QcReportNotCompletedError,
         QcReportFindingsExpiredError,
@@ -126,7 +150,7 @@ def read_qc_report(
 def list_qc_findings(
     report_id: UUID,
     service: Annotated[QcReportService, Depends(get_qc_report_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
     query: Annotated[QcFindingQuery, Query()],
 ) -> QcFindingPageResponse:
     """Return one page of findings within the caller's ownership scope."""

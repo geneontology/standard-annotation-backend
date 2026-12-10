@@ -16,22 +16,21 @@ from refresh_helpers import (
     obo,
     sources_with_entities,
 )
+from request_contexts import real_authentication, use_context
 from seeding import create_job
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from standard_annotation_backend.api.dependencies import get_authenticated_context
 from standard_annotation_backend.api.routes import admin
 from standard_annotation_backend.domain.annotation_management import (
     AnnotationManagementMode,
 )
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.jobs import JobType
-from standard_annotation_backend.main import app
 from standard_annotation_backend.persistence.models import (
     JobFollowUpRecord,
     JobRecord,
@@ -74,11 +73,11 @@ def dispatched(monkeypatch: pytest.MonkeyPatch) -> list[Job]:
     return sent
 
 
-def _context(role: AuthorizationRole, scope: AuthorizationScope) -> RequestContext:
-    return RequestContext(
+def _context(
+    role: AuthorizationRole, scope: AuthorizationScope
+) -> AuthorizationContext:
+    return AuthorizationContext(
         actor_id="someone",
-        token_id=UUID("00000000-0000-0000-0000-000000000777"),
-        token_name="Denied",
         role=role,
         scope=scope,
         group_id=None if scope is AuthorizationScope.GLOBAL else "MGI",
@@ -208,7 +207,7 @@ def test_only_global_admins_can_refresh_and_denial_precedes_lookup(
     scope: AuthorizationScope,
 ) -> None:
     """Every other context gets 403, even for an unknown key, and no job."""
-    app.dependency_overrides[get_authenticated_context] = lambda: _context(role, scope)
+    use_context(_context(role, scope))
 
     body = None if path in SINGLE_SOURCE_ROUTES else {"source_key": "missing"}
 
@@ -295,11 +294,10 @@ def test_missing_and_invalid_bearer_credentials_are_rejected(
     headers: dict[str, str],
 ) -> None:
     """Refresh routes require bearer authentication."""
-    app.dependency_overrides.pop(get_authenticated_context)
-
-    response = integration_api_client.post(
-        path, json=_refresh_all_body(path), headers=headers
-    )
+    with real_authentication():
+        response = integration_api_client.post(
+            path, json=_refresh_all_body(path), headers=headers
+        )
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
     assert response.headers["WWW-Authenticate"] == "Bearer"
@@ -417,7 +415,7 @@ def test_job_read_denial_does_not_reveal_whether_the_job_exists(
         job_id = integration_api_client.post(
             "/admin/ontology-refreshes", json={"source_key": "go"}
         ).json()["jobs"][0]["job_id"]
-    app.dependency_overrides[get_authenticated_context] = lambda: _context(role, scope)
+    use_context(_context(role, scope))
 
     response = integration_api_client.get(f"/admin/jobs/{job_id}")
 
@@ -432,9 +430,8 @@ def test_job_read_requires_valid_bearer_authentication(
     integration_api_client: TestClient, headers: dict[str, str]
 ) -> None:
     """A job identifier does not bypass missing or invalid credentials."""
-    app.dependency_overrides.pop(get_authenticated_context)
-
-    response = integration_api_client.get(f"/admin/jobs/{uuid4()}", headers=headers)
+    with real_authentication():
+        response = integration_api_client.get(f"/admin/jobs/{uuid4()}", headers=headers)
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
     assert response.headers["WWW-Authenticate"] == "Bearer"

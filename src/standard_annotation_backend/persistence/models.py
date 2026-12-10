@@ -239,14 +239,14 @@ class ApiTokenRecord(Base):
     assignment: Mapped[AuthorizationAssignmentRecord] = relationship(viewonly=True)
 
 
-class TokenManagementSessionRecord(Base):
-    """Store a short-lived digest for a user's token-management session."""
+class BrowserSessionRecord(Base):
+    """Store the digest of a user's browser session."""
 
-    __tablename__ = "token_management_session"
+    __tablename__ = "browser_session"
     __table_args__ = (
         CheckConstraint("digest ~ '^[0-9a-f]{64}$'", name="digest_format"),
         CheckConstraint("expires_at > created_at", name="expiration_after_creation"),
-        Index("ix_token_management_session_user_id", "user_id"),
+        Index("ix_browser_session_user_id", "user_id"),
     )
 
     session_id: Mapped[UUID] = mapped_column(
@@ -1241,8 +1241,6 @@ class AuditEventRecord(Base):
     action: Mapped[AuditAction] = mapped_column(StrEnumColumn(AuditAction, 100))
     actor_id: Mapped[str] = mapped_column(Text)
     result: Mapped[AuditResult] = mapped_column(StrEnumColumn(AuditResult, 50))
-    token_id: Mapped[str | None] = mapped_column(Text)
-    token_name: Mapped[str | None] = mapped_column(Text)
     selected_role: Mapped[str | None] = mapped_column(String(100))
     selected_scope: Mapped[str | None] = mapped_column(String(100))
     selected_group_id: Mapped[str | None] = mapped_column(Text)

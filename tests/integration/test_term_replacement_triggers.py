@@ -16,19 +16,17 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.jobs import JobLinks, JobStatus, JobType
 from standard_annotation_backend.persistence.models import JobRecord
 from standard_annotation_backend.persistence.unit_of_work import UnitOfWorkFactory
 from standard_annotation_backend.services.job_service import Job, JobService
 
-GLOBAL_ADMIN = RequestContext(
+GLOBAL_ADMIN = AuthorizationContext(
     actor_id="operator",
-    token_id=UUID("00000000-0000-0000-0000-000000000803"),
-    token_name="Operator",
     role=AuthorizationRole.ADMIN,
     scope=AuthorizationScope.GLOBAL,
     group_id=None,

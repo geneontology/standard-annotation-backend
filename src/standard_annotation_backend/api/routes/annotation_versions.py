@@ -7,11 +7,12 @@ from fastapi import APIRouter, Depends, Path, Query
 
 from standard_annotation_backend.api.dependencies import (
     get_annotation_service,
-    get_authenticated_context,
+    get_reading_context,
     only_query_parameters,
 )
 from standard_annotation_backend.api.errors import (
     BEARER_ERRORS,
+    READ_ERRORS,
     RequestValidationFailedError,
     error_responses,
 )
@@ -27,14 +28,13 @@ from standard_annotation_backend.domain.annotations import (
     AnnotationNotFoundError,
     AnnotationVersionNotFoundError,
 )
-from standard_annotation_backend.domain.auth import RequestContext
+from standard_annotation_backend.domain.auth import AuthorizationContext
 from standard_annotation_backend.domain.pagination import InvalidCursorError
 from standard_annotation_backend.services.annotation_service import AnnotationService
 
 router = APIRouter(
     prefix="/annotations",
     tags=["annotations versions"],
-    dependencies=[Depends(get_authenticated_context)],
     responses=error_responses(*BEARER_ERRORS, RequestValidationFailedError),
 )
 
@@ -42,10 +42,17 @@ router = APIRouter(
 @router.get(
     "/{annotation_id}/versions",
     response_model=AnnotationVersionPageResponse,
-    dependencies=[Depends(only_query_parameters(PageQuery))],
+    # Authenticate before checking query parameters, so a request without
+    # credentials always gets 401. FastAPI caches the dependency for the
+    # request, so the `context` parameter reuses this result.
+    dependencies=[
+        Depends(get_reading_context),
+        Depends(only_query_parameters(PageQuery)),
+    ],
     # Route-level entries replace the router's entries for the same status, so
-    # the request-validation error is listed again here.
+    # the bearer and request-validation errors are listed again here.
     responses=error_responses(
+        *READ_ERRORS,
         AnnotationNotFoundError,
         UnknownQueryParameterError,
         InvalidCursorError,
@@ -55,7 +62,7 @@ router = APIRouter(
 def list_annotation_versions(
     annotation_id: UUID,
     service: Annotated[AnnotationService, Depends(get_annotation_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
     query: Annotated[PageQuery, Query()],
 ) -> AnnotationVersionPageResponse:
     """Return saved annotation versions from oldest to newest.
@@ -82,13 +89,17 @@ def list_annotation_versions(
 @router.get(
     "/{annotation_id}/versions/{version}",
     response_model=AnnotationVersionResource,
-    responses=error_responses(AnnotationNotFoundError, AnnotationVersionNotFoundError),
+    # Route-level entries replace the router's entries for the same status, so
+    # the bearer errors are listed again here, within the read errors.
+    responses=error_responses(
+        *READ_ERRORS, AnnotationNotFoundError, AnnotationVersionNotFoundError
+    ),
 )
 def get_annotation_version(
     annotation_id: UUID,
     version: Annotated[int, Path(ge=1)],
     service: Annotated[AnnotationService, Depends(get_annotation_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
 ) -> AnnotationVersionResource:
     """Return the annotation data and change information saved in one version.
 

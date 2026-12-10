@@ -24,8 +24,12 @@ const SabeTokenManagement = (() => {
     if (choice === "week") {
       return new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
     }
-    if (choice === "month") return addUtcCalendarMonths(now, 1).toISOString();
-    if (choice === "year") return addUtcCalendarMonths(now, 12).toISOString();
+    if (choice === "month") {
+      return addUtcCalendarMonths(now, 1).toISOString();
+    }
+    if (choice === "year") {
+      return addUtcCalendarMonths(now, 12).toISOString();
+    }
 
     const custom = new Date(customValue);
     const latest = addUtcCalendarMonths(now, 12);
@@ -55,9 +59,15 @@ const SabeTokenManagement = (() => {
   }
 
   function tokenStatus(token, now = new Date()) {
-    if (token.revoked_at) return "Revoked";
-    if (new Date(token.expires_at) <= now) return "Expired";
-    if (!token.assignment_is_active) return "Authorization removed";
+    if (token.revoked_at) {
+      return "Revoked";
+    }
+    if (new Date(token.expires_at) <= now) {
+      return "Expired";
+    }
+    if (!token.assignment_is_active) {
+      return "Authorization removed";
+    }
     return "Active";
   }
 
@@ -108,14 +118,7 @@ if (typeof document !== "undefined") (() => {
   const confirmRevokeButton = document.querySelector("#confirm-revoke");
   const refreshTokensButton = document.querySelector("#refresh-tokens");
   let pendingRevokeId = null;
-
-  function cookieValue(name) {
-    const prefix = `${encodeURIComponent(name)}=`;
-    const cookie = document.cookie
-      .split("; ")
-      .find((part) => part.startsWith(prefix));
-    return cookie ? decodeURIComponent(cookie.slice(prefix.length)) : null;
-  }
+  let csrfToken = null;
 
   function clearMessages() {
     statusMessage.textContent = "";
@@ -123,7 +126,9 @@ if (typeof document !== "undefined") (() => {
   }
 
   function showSignedOut() {
-    if (revokeDialog.open) revokeDialog.close();
+    if (revokeDialog.open) {
+      revokeDialog.close();
+    }
     pendingRevokeId = null;
     revokeTarget.textContent = "";
     loading.hidden = true;
@@ -140,7 +145,6 @@ if (typeof document !== "undefined") (() => {
       headers.set("Content-Type", "application/json");
     }
     if (options.method === "POST" || options.method === "DELETE") {
-      const csrfToken = cookieValue("sabe_token_management_csrf");
       if (!csrfToken) {
         showSignedOut();
         throw new Error("Token-management security state is unavailable.");
@@ -266,7 +270,9 @@ if (typeof document !== "undefined") (() => {
   }
 
   createForm.addEventListener("change", (event) => {
-    if (event.target.name === "expiration") updateCustomExpiration();
+    if (event.target.name === "expiration") {
+      updateCustomExpiration();
+    }
   });
 
   createForm.addEventListener("submit", async (event) => {
@@ -327,7 +333,9 @@ if (typeof document !== "undefined") (() => {
   });
 
   confirmRevokeButton.addEventListener("click", async () => {
-    if (!pendingRevokeId) return;
+    if (!pendingRevokeId) {
+      return;
+    }
     clearMessages();
     confirmRevokeButton.disabled = true;
     try {
@@ -359,6 +367,8 @@ if (typeof document !== "undefined") (() => {
   async function initialize() {
     clearMessages();
     try {
+      const session = await request("/auth/session");
+      csrfToken = session.csrf_token;
       const [contexts, tokens] = await Promise.all([
         request("/tokens/contexts"),
         request("/tokens"),
@@ -369,7 +379,9 @@ if (typeof document !== "undefined") (() => {
       signedOut.hidden = true;
       authenticated.hidden = false;
     } catch (error) {
-      if (!signedOut.hidden) return;
+      if (!signedOut.hidden) {
+        return;
+      }
       loading.hidden = true;
       errorMessage.textContent = error.message;
     }

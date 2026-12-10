@@ -58,6 +58,9 @@ from standard_annotation_backend.services.annotation_service import (
     AnnotationVersion,
     CurrentAnnotation,
 )
+from standard_annotation_backend.services.browser_session_service import (
+    SessionDescription,
+)
 from standard_annotation_backend.services.change_set_service import (
     AcceptedChangeSet,
     ChangeSet,
@@ -842,6 +845,68 @@ class TokenListResponse(BaseModel):
     """List the user's token history with safe metadata only."""
 
     items: list[TokenResource]
+
+
+class SessionUserResource(BaseModel):
+    """Identify the user who signed in."""
+
+    user_id: UUID
+    github_login: str
+    display_name: str | None
+
+
+class GrantResource(BaseModel):
+    """Describe one of the signed-in user's current grants."""
+
+    grant_id: UUID = Field(description="Identifier of the authorization assignment.")
+    role: AuthorizationRole
+    scope: AuthorizationScope
+    group_id: str | None = Field(
+        description="The grant's group, or `null` for a global grant."
+    )
+
+
+class SessionResource(BaseModel):
+    """Describe the browser's current session."""
+
+    user: SessionUserResource
+    signed_in_at: datetime = Field(
+        description="Time of the GitHub sign-in that created the session."
+    )
+    expires_at: datetime = Field(
+        description="Time after which the session ends. Use does not extend it."
+    )
+    grants: list[GrantResource]
+    csrf_token: str = Field(
+        description=(
+            "Send this value in the `X-CSRF-Token` header of each request that "
+            "changes state through the session, such as `DELETE /auth/session`."
+        )
+    )
+
+    @classmethod
+    def from_service(cls, description: SessionDescription, csrf_token: str) -> Self:
+        """Build a response from a session description and its CSRF value.
+
+        Args:
+            description: Current session returned by the application service.
+            csrf_token: CSRF value bound to the same session.
+
+        Returns:
+            The session represented as an API response model.
+        """
+        return cls(
+            user=SessionUserResource.model_validate(
+                description.user, from_attributes=True
+            ),
+            signed_in_at=description.signed_in_at,
+            expires_at=description.expires_at,
+            grants=[
+                GrantResource.model_validate(grant, from_attributes=True)
+                for grant in description.grants
+            ],
+            csrf_token=csrf_token,
+        )
 
 
 class QcReportRequest(BaseModel):

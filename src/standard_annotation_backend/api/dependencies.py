@@ -4,26 +4,31 @@ import re
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import Depends, Query, Request
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import Depends, Header, Query, Request
+from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
+from standard_annotation_backend.api.csrf import SESSION_COOKIE
 from standard_annotation_backend.config import get_settings
 from standard_annotation_backend.domain.annotation_search import (
     UnknownQueryParameterError,
 )
 from standard_annotation_backend.domain.auth import (
     AuthenticationRequiredError,
-    RequestContext,
+    AuthorizationContext,
 )
 from standard_annotation_backend.domain.errors import (
     InvalidInputError,
     PreconditionRequiredError,
 )
+from standard_annotation_backend.domain.sessions import GrantNotAvailableError
 from standard_annotation_backend.persistence.unit_of_work import UnitOfWorkFactory
 from standard_annotation_backend.services.annotation_service import AnnotationService
 from standard_annotation_backend.services.authentication_service import (
     AuthenticationService,
+)
+from standard_annotation_backend.services.browser_session_service import (
+    BrowserSessionService,
 )
 from standard_annotation_backend.services.change_set_service import ChangeSetService
 from standard_annotation_backend.services.comment_service import CommentService
@@ -201,6 +206,18 @@ _bearer = HTTPBearer(
     description="An opaque API token created through token management.",
 )
 
+session_cookie = APIKeyCookie(
+    name=SESSION_COOKIE,
+    scheme_name="BrowserSession",
+    auto_error=False,
+    description=(
+        "24-hour browser session from GitHub sign-in. Accepted on read routes and "
+        "on the session's own routes. Requests that change state also need "
+        "`X-CSRF-Token`."
+    ),
+)
+"""Read the browser session cookie, or `None` when the request has none."""
+
 
 def get_authenticated_context(
     request: Request,
@@ -208,8 +225,12 @@ def get_authenticated_context(
     unit_of_work_factory: Annotated[
         UnitOfWorkFactory, Depends(get_unit_of_work_factory)
     ],
-) -> RequestContext:
+) -> AuthorizationContext:
     """Authenticate a bearer token and return its current request context.
+
+    Write routes use this dependency, so they accept only a bearer token. Letting
+    a browser session write would need a CSRF check on every write route. That is
+    future work.
 
     Args:
         request: Incoming request used to reject repeated authorization headers.
@@ -217,7 +238,7 @@ def get_authenticated_context(
         unit_of_work_factory: Callable that opens the authentication transaction.
 
     Returns:
-        Authenticated user, token identity, and selected authorization.
+        Authenticated user and the token's selected authorization.
 
     Raises:
         AuthenticationRequiredError: If exactly one bearer credential is not supplied
@@ -229,6 +250,65 @@ def get_authenticated_context(
     return AuthenticationService(unit_of_work_factory).authenticate(
         credentials.credentials
     )
+
+
+GRANT_HEADER = "SABE-Grant"
+"""Header that names the grant a browser session reads with."""
+
+
+def get_reading_context(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    raw_session: Annotated[str | None, Depends(session_cookie)],
+    unit_of_work_factory: Annotated[
+        UnitOfWorkFactory, Depends(get_unit_of_work_factory)
+    ],
+    grant: Annotated[
+        str | None,
+        Header(
+            alias=GRANT_HEADER,
+            description=(
+                "ID of the grant to read with, from `GET /auth/session`. Used only "
+                "with a browser session. It may be left out when the user holds "
+                "exactly one grant."
+            ),
+        ),
+    ] = None,
+) -> AuthorizationContext:
+    """Authenticate a read request with a bearer token or a browser session.
+
+    A request with any `Authorization` header is authenticated as a bearer request
+    only. If that fails, the request is refused, even when it also carries a valid
+    session. That way, a client never acts with a credential it did not mean to
+    use.
+
+    Args:
+        request: Incoming request used to count repeated headers.
+        credentials: Bearer credential parsed by FastAPI, when supplied.
+        raw_session: Session cookie value, when supplied.
+        unit_of_work_factory: Callable that opens the authentication transaction.
+        grant: `SABE-Grant` header value, when supplied.
+
+    Returns:
+        The bearer token's context, or the session's context under the chosen
+        grant.
+
+    Raises:
+        AuthenticationRequiredError: If the bearer token or the session cannot
+            authenticate, or the request has neither.
+        GrantRequiredError: If a session request names no grant and the user
+            does not hold exactly one.
+        GrantNotAvailableError: If a session request names a grant the user does
+            not hold, or sends the header more than once.
+        CredentialPersistenceError: If credential storage fails.
+    """
+    if request.headers.getlist("Authorization"):
+        return get_authenticated_context(request, credentials, unit_of_work_factory)
+    if raw_session is None:
+        raise AuthenticationRequiredError
+    if len(request.headers.getlist(GRANT_HEADER)) > 1:
+        raise GrantNotAvailableError
+    return BrowserSessionService(unit_of_work_factory).authenticate(raw_session, grant)
 
 
 def get_annotation_service(

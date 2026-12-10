@@ -106,14 +106,23 @@ def test_oauth_configuration_is_checked_when_used(
 
 
 def test_login_sets_distinct_short_lived_http_only_state(client: TestClient) -> None:
-    """Each login binds a fresh state to a short-lived cookie before redirecting."""
-    first = client.get("/auth/github/login", follow_redirects=False)
+    """Each login binds a fresh state to a short-lived cookie before redirecting.
+
+    Every cookie the login sets is hidden from scripts, lasts ten minutes, and uses
+    `SameSite=Lax`. Browsers send a `Lax` cookie with GitHub's cross-site redirect
+    back to the callback, but not a `Strict` one.
+    """
+    first = client.get(
+        "/auth/github/login", params={"next": "/qc-reports"}, follow_redirects=False
+    )
     assert first.status_code == status.HTTP_302_FOUND
     state = parse_qs(urlsplit(first.headers["location"]).query)["state"][0]
     assert client.cookies["sabe_oauth_state"] == state
-    cookie = first.headers["set-cookie"]
-    assert "HttpOnly" in cookie and "SameSite=lax" in cookie
-    assert "Path=/" in cookie and "Max-Age=600" in cookie
+    cookies = first.headers.get_list("set-cookie")
+    assert cookies
+    for cookie in cookies:
+        assert "HttpOnly" in cookie and "SameSite=lax" in cookie
+        assert "Path=/" in cookie and "Max-Age=600" in cookie
     assert first.headers["cache-control"] == "no-store"
     second = client.get("/auth/github/login", follow_redirects=False)
     assert parse_qs(urlsplit(second.headers["location"]).query)["state"][0] != state
@@ -132,7 +141,7 @@ def test_callback_rejects_state_mismatch_and_clears_cookie(
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.json()["error"]["code"] == "invalid_oauth_state"
     assert "sabe_oauth_state" not in client.cookies
-    assert "sabe_token_management_session" not in client.cookies
+    assert "sabe_session" not in client.cookies
 
 
 def test_unconfigured_oauth_login_keeps_health_available(client: TestClient) -> None:

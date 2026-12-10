@@ -598,9 +598,10 @@ Developers should obtain an SABE API token before configuring their client appli
 A token should map to a user, and SABE should use that mapping for authorization and
 audit.
 
-All read and write API access should require an authenticated token. Every action must
-resolve to an authenticated identity (a user or trusted internal worker acting on behalf
-of a recorded job requester) for audit purposes.
+All read and write API access should require authentication. Writes require a bearer
+token. Reads also accept a browser session. Every action must resolve to an
+authenticated identity (a user or trusted internal worker acting on behalf of a recorded
+job requester) for audit purposes.
 
 GitHub OAuth should remain the primary authentication mechanism for users, but in the
 initial architecture its most important purpose is token issuance and administration. A
@@ -610,6 +611,15 @@ confirmation screen. The OpenAPI-generated interactive documentation can help de
 test authenticated API calls once they already have a token, but it should not be the
 primary token management interface. Token creation and revocation should have a small
 purpose-built SABE interface or protected administrative API.
+
+SABE's own pages read the API with a browser session instead of a token. Signing in
+with GitHub creates a session that lasts 24 hours. Using the session does not extend
+it. A session can make `GET` requests to the data routes. Each request reads under the
+grant named by its `SABE-Grant` header. A user who holds only one grant may leave the
+header out. Writes still need a bearer token. Token management needs a sign-in from the
+last 15 minutes. As a result, a user with an older session signs in again before
+managing tokens. An authorization refresh that removes a user revokes all of their
+sessions.
 
 ### Authorization Model
 
@@ -807,9 +817,14 @@ proposal/acceptance/rejection/staleness, imports, exports, authorization refresh
 administrative changes. The only initial exception is replacement of a group's
 annotations by a GPAD refresh or cutover, which permanently removes the
 annotation-specific audit events of the replaced annotations and change sets while
-retaining job-level audit events and import reports. Failed authentication and
-authorization attempts should be handled through application or security logs rather
-than stored as first-class database audit events in the initial design.
+retaining job-level audit events and import reports. Audit events for user requests
+record the user and the grant they acted under. They do not record which token or
+session made the request. If a credential leaks or is misused, revoke all of that
+user's tokens.
+
+Failed authentication and authorization attempts should be handled through application
+or security logs rather than stored as first-class database audit events in the initial
+design.
 
 Annotation versions, change sets, and audit events should be linked but distinct:
 
@@ -1263,13 +1278,16 @@ annotation API, should not be editable through CRUD or change-set operations, an
 not become authoritative SABE records. Their purpose would be to provide additional
 context available only to reporting and QC jobs.
 
-SABE could also support frontend application clients in addition to programmatic
-clients. That would require adding a browser-oriented authentication flow, likely GitHub
-OAuth followed by a secure, HTTP-only SABE session cookie, while keeping backend
-authorization in the same role/scope/group model used for bearer tokens. Request
-handling should resolve either a bearer token or a browser session into a shared
-authorization context containing the authenticated identity, selected role/scope/group
-context, and token or session metadata for audit. The frontend should be responsible for
-login UX, context selection, and displaying available actions, but SABE should continue
-to enforce all read/write permissions, ownership rules, and audit recording on the
-backend.  
+SABE's own pages already read the API with browser sessions.
+[API Authentication](#api-authentication) describes them. Frontend clients could use
+SABE in more ways later.
+
+- Sessions could also make writes. Today a write needs a bearer token.
+- Clients on other `geneontology.io` subdomains could call SABE from the browser. That
+  would need cross-origin resource sharing (CORS) rules.
+- Clients on other sites could sign users in through SABE. That would make SABE an
+  OAuth server.
+
+In each case, a frontend would handle sign-in, grant choice, and which actions to show.
+SABE would still enforce every permission, ownership rule, and audit record on the
+backend. It would use the same role, scope, and group model as bearer tokens.

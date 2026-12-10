@@ -24,7 +24,7 @@ from standard_annotation_backend.domain.errors import (
 if TYPE_CHECKING:
     from standard_annotation_backend.domain.validation import ValidationIssue
 
-TOKEN_MANAGEMENT_SESSION_TTL = timedelta(minutes=15)
+TOKEN_MANAGEMENT_SIGN_IN_MAX_AGE = timedelta(minutes=15)
 
 
 class OAuthStateError(BadRequestError):
@@ -53,10 +53,12 @@ class OAuthIdentityNotAllowedError(ForbiddenError):
 
 
 class ManagementSessionRequiredError(UnauthenticatedError):
-    """Require a valid token-management session independently of bearer authority.
+    """Require a browser session signed in within 15 minutes.
 
-    Token management authenticates with a short-lived browser session rather
-    than a bearer token, so this is distinct from `AuthenticationRequiredError`.
+    Token management authenticates with a browser session rather than a bearer
+    token, so this is distinct from `AuthenticationRequiredError`. A session whose
+    sign-in is older than `TOKEN_MANAGEMENT_SIGN_IN_MAX_AGE` is refused here, even
+    though the session itself is still current.
     """
 
     code = "management_session_required"

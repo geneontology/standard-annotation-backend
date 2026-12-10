@@ -8,17 +8,16 @@ from uuid import UUID
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from request_contexts import real_authentication
 from source_provenance import github_provenance
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
-from standard_annotation_backend.api.dependencies import get_authenticated_context
 from standard_annotation_backend.domain.annotations import Annotation
 from standard_annotation_backend.domain.auth import (
     AuthorizationRole,
     AuthorizationScope,
 )
-from standard_annotation_backend.main import app
 from standard_annotation_backend.persistence.models import ApiTokenRecord
 from standard_annotation_backend.persistence.repositories.auth import (
     SyncAuthorization,
@@ -45,6 +44,16 @@ PROTECTED = [
     ("POST", f"/change-sets/{MISSING_ID}/preview"),
     ("POST", f"/change-sets/{MISSING_ID}/accept"),
     ("POST", f"/change-sets/{MISSING_ID}/reject"),
+    ("POST", "/admin/annotation-qc-reports"),
+    ("GET", f"/reports/annotation-qc/{MISSING_ID}"),
+]
+QUERY_CHECKED_READS = [
+    "/annotations",
+    f"/annotations/{MISSING_ID}/versions",
+    f"/annotations/{MISSING_ID}/comments",
+    "/admin/jobs",
+    "/reports/annotation-qc",
+    f"/reports/annotation-qc/{MISSING_ID}/findings",
 ]
 BODY_ROUTES = [
     ("POST", "/annotations"),
@@ -59,12 +68,9 @@ BODY_ROUTES = [
 
 @pytest.fixture
 def bearer_client(integration_api_client: TestClient) -> Iterator[TestClient]:
-    """Exercise the production dependency while retaining the test database factory."""
-    override = app.dependency_overrides.pop(get_authenticated_context)
-    try:
+    """Exercise production authentication while retaining the test database factory."""
+    with real_authentication():
         yield integration_api_client
-    finally:
-        app.dependency_overrides[get_authenticated_context] = override
 
 
 @pytest.fixture
@@ -116,6 +122,17 @@ def test_every_data_operation_requires_bearer(
             "message": "Authentication required",
         }
     }
+
+
+@pytest.mark.parametrize("path", QUERY_CHECKED_READS)
+def test_reads_authenticate_before_checking_query_parameters(
+    bearer_client: TestClient, path: str
+) -> None:
+    """A read without credentials gets 401, even with an unknown query parameter."""
+    response = bearer_client.get(path, params={"bogus": "1"})
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert response.json()["error"]["code"] == "authentication_required"
 
 
 @pytest.mark.parametrize("method,path", BODY_ROUTES)
@@ -198,7 +215,7 @@ def test_authentication_returns_complete_context_and_commits_use(
     bearer_token: dict[str, UUID],
     session_factory: sessionmaker[Session],
 ) -> None:
-    """The returned identity carries the selected token context after last use commits."""
+    """The returned identity carries the selected authorization after last use commits."""
     from standard_annotation_backend.services.authentication_service import (
         AuthenticationService,
     )
@@ -207,8 +224,6 @@ def test_authentication_returns_complete_context_and_commits_use(
     context = AuthenticationService(unit_of_work_factory).authenticate(RAW)
     after = datetime.now(UTC)
     assert context.actor_id == str(bearer_token["user_id"])
-    assert context.token_id == bearer_token["token_id"]
-    assert context.token_name == "Notebook"
     assert context.role is AuthorizationRole.EDIT
     assert context.scope is AuthorizationScope.GROUP
     assert context.group_id == "MGI"

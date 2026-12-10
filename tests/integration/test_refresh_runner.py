@@ -23,9 +23,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from standard_annotation_backend.domain.audit import AuditAction
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.jobs import (
     JobFailureCode,
@@ -629,10 +629,8 @@ def test_a_follow_up_that_could_not_be_sent_stays_linked(
     refresh = _activate_go(database_engine, unit_of_work_factory, _broken)
 
     (replacement,) = _replacement_jobs(session_factory)
-    global_admin = RequestContext(
+    global_admin = AuthorizationContext(
         actor_id="operator",
-        token_id=UUID("00000000-0000-0000-0000-000000000804"),
-        token_name="Operator",
         role=AuthorizationRole.ADMIN,
         scope=AuthorizationScope.GLOBAL,
         group_id=None,

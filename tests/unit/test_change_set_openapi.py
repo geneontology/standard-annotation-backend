@@ -42,7 +42,11 @@ def test_reject_body_is_required_and_accept_body_is_optional(
             "get",
             status.HTTP_200_OK,
             "ChangeSetResource",
-            {status.HTTP_404_NOT_FOUND, status.HTTP_422_UNPROCESSABLE_CONTENT},
+            {
+                status.HTTP_400_BAD_REQUEST,
+                status.HTTP_404_NOT_FOUND,
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+            },
         ),
         (
             "/change-sets/{change_set_id}/preview",
@@ -98,7 +102,6 @@ def test_change_set_routes_and_responses(
         status.HTTP_503_SERVICE_UNAVAILABLE,
     }
     assert set(responses) == {str(code) for code in {success, *errors}}
-    assert schema["paths"][path][method]["security"] == [{"Bearer": []}]
     assert (
         responses["401"]["headers"]["WWW-Authenticate"]["schema"]["const"] == "Bearer"
     )

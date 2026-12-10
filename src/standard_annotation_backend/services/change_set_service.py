@@ -23,9 +23,9 @@ from standard_annotation_backend.domain.annotations import (
 )
 from standard_annotation_backend.domain.audit import AuditAction
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     PermissionAction,
     PermissionDeniedError,
-    RequestContext,
     ResourceOwnership,
     authorize,
     authorize_role,
@@ -217,7 +217,7 @@ class ChangeSetService:
         *,
         payload: object,
         reason: str,
-        context: RequestContext,
+        context: AuthorizationContext,
         owning_group_id: str | None = None,
     ) -> ChangeSet:
         """Store a creation candidate without validating its annotation fields.
@@ -271,7 +271,7 @@ class ChangeSetService:
         base_version: int,
         patch: object,
         reason: str,
-        context: RequestContext,
+        context: AuthorizationContext,
     ) -> ChangeSet:
         """Store a usable JSON Patch targeting an existing annotation snapshot.
 
@@ -328,7 +328,7 @@ class ChangeSetService:
             unit_of_work.commit()
         return result
 
-    def get(self, change_set_id: UUID, *, context: RequestContext) -> ChangeSet:
+    def get(self, change_set_id: UUID, *, context: AuthorizationContext) -> ChangeSet:
         """Return proposal and review data within the selected ownership scope.
 
         Args:
@@ -361,7 +361,7 @@ class ChangeSetService:
         *,
         base_version: int,
         reason: str,
-        context: RequestContext,
+        context: AuthorizationContext,
     ) -> ChangeSet:
         """Store a deletion proposal targeting a saved annotation version.
 
@@ -412,7 +412,7 @@ class ChangeSetService:
         return result
 
     def preview(
-        self, change_set_id: UUID, *, context: RequestContext
+        self, change_set_id: UUID, *, context: AuthorizationContext
     ) -> ChangeSetPreview:
         """Validate a candidate and save a preview without changing annotations.
 
@@ -449,7 +449,7 @@ class ChangeSetService:
         self,
         change_set_id: UUID,
         *,
-        context: RequestContext,
+        context: AuthorizationContext,
         review_reason: str | None = None,
     ) -> AcceptedChangeSet:
         """Repeat validation and repository checks, then accept and audit atomically.
@@ -533,7 +533,7 @@ class ChangeSetService:
         change_set_id: UUID,
         *,
         review_reason: str,
-        context: RequestContext,
+        context: AuthorizationContext,
     ) -> ChangeSet:
         """Reject a proposed change and record its audit event.
 
@@ -573,7 +573,7 @@ class ChangeSetService:
 def _authorize_change_set(
     repository: AnnotationRepository,
     record: ChangeSetRecord,
-    context: RequestContext,
+    context: AuthorizationContext,
     action: PermissionAction,
 ) -> None:
     """Hide proposals outside the caller's selected ownership scope.
@@ -614,7 +614,7 @@ def _authorize_change_set(
 def _accept_proposal(
     unit_of_work: SqlAlchemyUnitOfWork,
     record: ChangeSetRecord,
-    context: RequestContext,
+    context: AuthorizationContext,
     review_reason: str | None,
     validator: AnnotationValidator,
 ) -> AcceptedChangeSet:
@@ -836,7 +836,7 @@ def _validate_input[T: BaseModel](model: type[T], payload: object) -> T:
 def _lock_proposal(
     unit_of_work: SqlAlchemyUnitOfWork,
     change_set_id: UUID,
-    context: RequestContext,
+    context: AuthorizationContext,
     action: PermissionAction,
 ) -> ChangeSetRecord:
     """Lock a proposal after confirming it is accessible and reviewable.
@@ -865,7 +865,7 @@ def _record_audit(
     unit_of_work: SqlAlchemyUnitOfWork,
     record: ChangeSetRecord,
     action: AuditAction,
-    context: RequestContext,
+    context: AuthorizationContext,
     *,
     annotation_version: int | None = None,
 ) -> None:

@@ -18,8 +18,11 @@ def schema() -> dict:
 @pytest.mark.parametrize(
     ("path", "statuses"),
     [
-        (SUMMARY, {"200", "401", "403", "404", "422", "500", "503"}),
-        (FINDINGS, {"200", "401", "403", "404", "409", "410", "422", "500", "503"}),
+        (SUMMARY, {"200", "400", "401", "403", "404", "422", "500", "503"}),
+        (
+            FINDINGS,
+            {"200", "400", "401", "403", "404", "409", "410", "422", "500", "503"},
+        ),
     ],
 )
 def test_read_routes_document_their_errors(
@@ -85,10 +88,19 @@ def test_reports_are_listed_with_status_and_paging_parameters(schema: dict) -> N
     assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/QcReportPageResponse"
     }
-    assert set(operation["responses"]) == {"200", "401", "403", "422", "500", "503"}
+    assert set(operation["responses"]) == {
+        "200",
+        "400",
+        "401",
+        "403",
+        "422",
+        "500",
+        "503",
+    }
     assert "`unknown_query_parameter`" in operation["responses"]["422"]["description"]
     assert "`invalid_cursor`" in operation["responses"]["422"]["description"]
     assert {parameter["name"] for parameter in operation["parameters"]} == {
+        "SABE-Grant",
         "status",
         "limit",
         "cursor",

@@ -16,9 +16,9 @@ from standard_annotation_backend.domain.annotations import (
 )
 from standard_annotation_backend.domain.audit import AuditAction, AuditResult
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.semantic_validation.facts import (
     ActiveSnapshots,
@@ -49,10 +49,8 @@ ONTOLOGIES = RefreshSources(
 FIXED_ID = UUID("00000000-0000-0000-0000-000000000301")
 CREATED_AT = datetime(2026, 9, 11, 10, 0, tzinfo=UTC)
 UPDATED_AT = datetime(2026, 9, 11, 10, 5, tzinfo=UTC)
-REQUEST_CONTEXT = RequestContext(
+REQUEST_CONTEXT = AuthorizationContext(
     actor_id="provisional-api-user",
-    token_id=FIXED_ID,
-    token_name="Test token",
     role=AuthorizationRole.ADMIN,
     scope=AuthorizationScope.GLOBAL,
     group_id=None,
@@ -200,8 +198,6 @@ class AuditCall:
     action: AuditAction
     actor_id: str
     result: AuditResult
-    token_id: str | None
-    token_name: str | None
     selected_role: str | None
     selected_scope: str | None
     selected_group_id: str | None
@@ -225,8 +221,6 @@ class FakeAuditRepository:
         action: AuditAction,
         actor_id: str,
         result: AuditResult,
-        token_id: str | None = None,
-        token_name: str | None = None,
         selected_role: str | None = None,
         selected_scope: str | None = None,
         selected_group_id: str | None = None,
@@ -242,8 +236,6 @@ class FakeAuditRepository:
                 action=action,
                 actor_id=actor_id,
                 result=result,
-                token_id=token_id,
-                token_name=token_name,
                 selected_role=selected_role,
                 selected_scope=selected_scope,
                 selected_group_id=selected_group_id,

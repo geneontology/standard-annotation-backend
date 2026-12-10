@@ -27,8 +27,6 @@ class AuditRepository:
         action: AuditAction,
         actor_id: str,
         result: AuditResult,
-        token_id: str | None = None,
-        token_name: str | None = None,
         selected_role: str | None = None,
         selected_scope: str | None = None,
         selected_group_id: str | None = None,
@@ -45,12 +43,9 @@ class AuditRepository:
             action: Stable name of the operation.
             actor_id: Identifier for the person or process responsible.
             result: Outcome of the operation.
-            token_id: Identifier of the bearer token used for the operation, when
-                available. A token being created or revoked is a separate target.
-            token_name: Human-readable name of the bearer token used, when available.
-            selected_role: Role selected by the token, when available.
-            selected_scope: Scope selected by the token, when available.
-            selected_group_id: Group selected by the token, when available.
+            selected_role: Role selected by the authorization, when available.
+            selected_scope: Scope selected by the authorization, when available.
+            selected_group_id: Group selected by the authorization, when available.
             annotation_id: Annotation affected by the operation, when applicable.
             annotation_version: Annotation version produced or observed.
             comment_id: Comment affected by the operation, when applicable.
@@ -65,8 +60,6 @@ class AuditRepository:
             action=action,
             actor_id=actor_id,
             result=result,
-            token_id=token_id,
-            token_name=token_name,
             selected_role=selected_role,
             selected_scope=selected_scope,
             selected_group_id=selected_group_id,

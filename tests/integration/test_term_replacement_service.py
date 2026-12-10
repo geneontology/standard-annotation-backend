@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from refresh_helpers import (
@@ -28,9 +28,9 @@ from standard_annotation_backend.domain.annotations import (
     ChangeSource,
 )
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.jobs import JobStatus, JobType
 from standard_annotation_backend.domain.snapshots import SnapshotKind
@@ -49,10 +49,8 @@ from standard_annotation_backend.services.job_service import Job, JobService
 OBSOLETE = "GO:0000003"
 ALTERNATIVE = "GO:0000099"
 CURRENT = "GO:0006915"
-CURATOR = RequestContext(
+CURATOR = AuthorizationContext(
     actor_id="concurrent-curator",
-    token_id=uuid4(),
-    token_name="Concurrent curator",
     role=AuthorizationRole.ADMIN,
     scope=AuthorizationScope.GLOBAL,
     group_id=None,

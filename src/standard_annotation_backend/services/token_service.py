@@ -1,7 +1,7 @@
-"""Issue and revoke bearer tokens within narrowly scoped management sessions."""
+"""Issue and revoke bearer tokens for users who signed in within 15 minutes."""
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -13,26 +13,19 @@ from pydantic import (
     ValidationError,
 )
 
-from standard_annotation_backend.auth.github_oauth import GitHubOAuthClient
 from standard_annotation_backend.auth.secrets import (
     API_TOKEN_PREFIX,
-    TOKEN_MANAGEMENT_SESSION_PREFIX,
-    digest_secret,
     generate_secret,
-    secret_matches,
 )
 from standard_annotation_backend.domain.auth import (
     AuthorizationRole,
     AuthorizationScope,
 )
 from standard_annotation_backend.domain.tokens import (
-    TOKEN_MANAGEMENT_SESSION_TTL,
+    TOKEN_MANAGEMENT_SIGN_IN_MAX_AGE,
     InvalidExpirationError,
     InvalidTokenError,
     ManagementSessionRequiredError,
-    OAuthCallbackError,
-    OAuthIdentityNotAllowedError,
-    OAuthStateError,
     TokenContextNotFoundError,
     TokenMetadata,
     TokenNotFoundError,
@@ -49,6 +42,10 @@ from standard_annotation_backend.persistence.unit_of_work import (
     credential_unit_of_work,
 )
 from standard_annotation_backend.services.audit_service import AuditService
+from standard_annotation_backend.services.browser_session_service import (
+    find_current_session,
+    utc_now,
+)
 
 
 class TokenCreateInput(BaseModel):
@@ -61,19 +58,6 @@ class TokenCreateInput(BaseModel):
     ]
     assignment_id: UUID
     expires_at: AwareDatetime
-
-
-@dataclass(frozen=True, slots=True)
-class ManagementSession:
-    """Return a newly issued management credential only to the cookie boundary.
-
-    Attributes:
-        raw_secret: Credential to place in the management-session cookie.
-        expires_at: Time after which the session cannot be used.
-    """
-
-    raw_secret: str = field(repr=False)
-    expires_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,11 +90,6 @@ class CreatedToken:
     metadata: TokenMetadata
 
 
-def _utc_now() -> datetime:
-    """Return the current UTC time used for credential lifetime checks."""
-    return datetime.now(UTC)
-
-
 def _token_metadata(
     record: ApiTokenRecord, *, assignment_is_active: bool
 ) -> TokenMetadata:
@@ -137,92 +116,35 @@ class TokenService:
     def __init__(self, unit_of_work_factory: UnitOfWorkFactory) -> None:
         self._unit_of_work_factory = unit_of_work_factory
 
-    def complete_login(
-        self,
-        *,
-        github: GitHubOAuthClient,
-        code: str | None,
-        state: str | None,
-        expected_state: str | None,
-        denied: bool = False,
-    ) -> ManagementSession:
-        """Verify OAuth and issue a 15-minute credential for token management only.
-
-        Neither GitHub credentials nor the raw session secret are persisted.
-        State is compared through fixed-length digests in constant time before
-        exchanging any code or looking up the synchronized user. The current
-        GitHub login must match a synchronized active user.
-
-        Args:
-            github: Client used to exchange the code and retrieve the GitHub profile.
-            code: Authorization code returned by GitHub, when supplied.
-            state: State value returned by GitHub, when supplied.
-            expected_state: State value stored in the initiating browser's cookie.
-            denied: Whether GitHub returned an OAuth error instead of authorization.
-
-        Returns:
-            Newly issued management-session secret and its expiration time.
-
-        Raises:
-            OAuthStateError: If the callback is not bound to the initiating browser.
-            OAuthCallbackError: If GitHub denied or omitted the authorization code.
-            OAuthIdentityNotAllowedError: If the GitHub user is not active locally.
-            OAuthUpstreamError: If GitHub cannot verify the user.
-            CredentialPersistenceError: If credential storage fails.
-        """
-        if (
-            not state
-            or not expected_state
-            or not secret_matches(state, digest_secret(expected_state))
-        ):
-            raise OAuthStateError
-        if denied or not code:
-            raise OAuthCallbackError
-        identity = github.get_user(github.exchange_code(code))
-        now = _utc_now()
-        with credential_unit_of_work(self._unit_of_work_factory) as uow:
-            owner = uow.auth.get_user_by_github_login(identity.github_login)
-            if owner is None:
-                raise OAuthIdentityNotAllowedError
-            raw, digest = generate_secret(TOKEN_MANAGEMENT_SESSION_PREFIX)
-            expires_at = now + TOKEN_MANAGEMENT_SESSION_TTL
-            uow.auth.create_management_session(
-                user_id=owner.user_id,
-                digest=digest,
-                created_at=now,
-                expires_at=expires_at,
-            )
-            result = ManagementSession(raw, expires_at)
-            uow.commit()
-            return result
-
     @staticmethod
     def _user_id(
         uow: SqlAlchemyUnitOfWork,
         raw_session: str | None,
         now: datetime,
     ) -> UUID:
-        """Authenticate a management session and return its active user.
+        """Authenticate a recent browser session and return its active user.
+
+        Managing tokens issues and revokes credentials, so it requires a GitHub
+        sign-in within `TOKEN_MANAGEMENT_SIGN_IN_MAX_AGE`, even though the session
+        itself lasts longer.
 
         Args:
             uow: Active unit of work used for the credential lookup.
             raw_session: Untrusted cookie value, when supplied.
-            now: Current time used to enforce expiration.
+            now: Current time used to enforce expiration and sign-in age.
 
         Returns:
             Identifier of the active user who owns the session.
 
         Raises:
-            ManagementSessionRequiredError: If the session cannot authenticate.
+            ManagementSessionRequiredError: If the session cannot authenticate or
+                its sign-in is too old.
         """
-        if not raw_session or not raw_session.startswith(
-            TOKEN_MANAGEMENT_SESSION_PREFIX
+        session = find_current_session(uow, raw_session, now)
+        if (
+            session is None
+            or session.created_at <= now - TOKEN_MANAGEMENT_SIGN_IN_MAX_AGE
         ):
-            raise ManagementSessionRequiredError
-        session = uow.auth.get_active_management_session(
-            digest_secret(raw_session), now=now
-        )
-        if session is None:
             raise ManagementSessionRequiredError
         return session.user_id
 
@@ -230,17 +152,18 @@ class TokenService:
         """List current assignments belonging to the session's active user.
 
         Args:
-            raw_session: Untrusted management-session cookie value.
+            raw_session: Untrusted browser session cookie value.
 
         Returns:
             Current authorization choices available for new tokens.
 
         Raises:
-            ManagementSessionRequiredError: If the session cannot authenticate.
+            ManagementSessionRequiredError: If the session cannot authenticate or
+                its sign-in is too old.
             CredentialPersistenceError: If credential storage fails.
         """
         with credential_unit_of_work(self._unit_of_work_factory) as uow:
-            user_id = self._user_id(uow, raw_session, _utc_now())
+            user_id = self._user_id(uow, raw_session, utc_now())
             return tuple(
                 TokenContext(
                     grant.assignment_id,
@@ -255,7 +178,7 @@ class TokenService:
         """Create a token and commit its digest with its audit event atomically.
 
         Args:
-            raw_session: Untrusted management-session cookie value.
+            raw_session: Untrusted browser session cookie value.
             payload: Untrusted token name, assignment, and expiration values.
 
         Returns:
@@ -263,13 +186,14 @@ class TokenService:
             retrieved again.
 
         Raises:
-            ManagementSessionRequiredError: If the session cannot authenticate.
+            ManagementSessionRequiredError: If the session cannot authenticate or
+                its sign-in is too old.
             InvalidTokenError: If the creation values or expiration are invalid.
             TokenContextNotFoundError: If the selected assignment is not owned and
                 active.
             CredentialPersistenceError: If credential or audit storage fails.
         """
-        now = _utc_now()
+        now = utc_now()
         with credential_unit_of_work(self._unit_of_work_factory) as uow:
             user_id = self._user_id(uow, raw_session, now)
             try:
@@ -313,17 +237,18 @@ class TokenService:
         """List the session owner's token history without loading token digests.
 
         Args:
-            raw_session: Untrusted management-session cookie value.
+            raw_session: Untrusted browser session cookie value.
 
         Returns:
             Current and historical token metadata ordered by creation time.
 
         Raises:
-            ManagementSessionRequiredError: If the session cannot authenticate.
+            ManagementSessionRequiredError: If the session cannot authenticate or
+                its sign-in is too old.
             CredentialPersistenceError: If credential storage fails.
         """
         with credential_unit_of_work(self._unit_of_work_factory) as uow:
-            user_id = self._user_id(uow, raw_session, _utc_now())
+            user_id = self._user_id(uow, raw_session, utc_now())
             return tuple(
                 _token_metadata(record, assignment_is_active=is_active)
                 for record, is_active in uow.auth.list_tokens(user_id)
@@ -333,15 +258,16 @@ class TokenService:
         """Revoke an owned token and commit its audit event in the same transaction.
 
         Args:
-            raw_session: Untrusted management-session cookie value.
+            raw_session: Untrusted browser session cookie value.
             token_id: Identifier of the token to revoke.
 
         Raises:
-            ManagementSessionRequiredError: If the session cannot authenticate.
+            ManagementSessionRequiredError: If the session cannot authenticate or
+                its sign-in is too old.
             TokenNotFoundError: If the user does not own a token with the identifier.
             CredentialPersistenceError: If credential or audit storage fails.
         """
-        now = _utc_now()
+        now = utc_now()
         with credential_unit_of_work(self._unit_of_work_factory) as uow:
             user_id = self._user_id(uow, raw_session, now)
             if not uow.auth.revoke_token(user_id, token_id, revoked_at=now):

@@ -23,9 +23,9 @@ from standard_annotation_backend.domain.annotations import (
     StaleAnnotationVersionError,
 )
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.persistence.models import (
     AnnotationRecord,
@@ -388,10 +388,8 @@ def test_patch_rejects_a_merge_based_on_a_different_version(
             annotation_id,
             changes={"annotation_date": "2026-09-10"},
             expected_version=2,
-            context=RequestContext(
+            context=AuthorizationContext(
                 actor_id="api-editor",
-                token_id=UUID("00000000-0000-0000-0000-000000000501"),
-                token_name="Test editor",
                 role=AuthorizationRole.EDIT,
                 scope=AuthorizationScope.GLOBAL,
                 group_id=None,

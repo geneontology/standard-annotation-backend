@@ -1,16 +1,16 @@
 """Verify the audit events recorded by `AuditService` without database access."""
 
 from typing import cast
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
 from standard_annotation_backend.domain.annotations import ChangeSource
 from standard_annotation_backend.domain.audit import AuditAction, AuditResult
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.persistence.models import AuditEventRecord
 from standard_annotation_backend.persistence.repositories import AuditRepository
@@ -35,22 +35,18 @@ def _service() -> tuple[AuditService, _RecordingRepository]:
     return AuditService(cast(AuditRepository, repository)), repository
 
 
-def _context() -> RequestContext:
-    return RequestContext(
+def _context() -> AuthorizationContext:
+    return AuthorizationContext(
         actor_id="actor",
         role=AuthorizationRole.EDIT,
         scope=AuthorizationScope.GROUP,
         group_id="group",
-        token_id=UUID("00000000-0000-0000-0000-000000000001"),
-        token_name="Curation token",
     )
 
 
 def _request_values() -> dict[str, object]:
     return {
         "actor_id": "actor",
-        "token_id": "00000000-0000-0000-0000-000000000001",
-        "token_name": "Curation token",
         "selected_role": "edit",
         "selected_scope": "group",
         "selected_group_id": "group",

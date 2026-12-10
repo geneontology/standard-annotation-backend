@@ -142,7 +142,7 @@ def test_active_authorization_contexts_are_unique(
         )
 
 
-@pytest.mark.parametrize("table", ["ApiTokenRecord", "TokenManagementSessionRecord"])
+@pytest.mark.parametrize("table", ["ApiTokenRecord", "BrowserSessionRecord"])
 @pytest.mark.parametrize("bad_value", [None, "short", "g" * 64, "A" * 64])
 def test_credential_digests_require_lowercase_sha256(
     database_engine: Engine,
@@ -168,7 +168,7 @@ def test_credential_digests_require_lowercase_sha256(
         connection.execute(insert(getattr(models, table)), values)
 
 
-@pytest.mark.parametrize("table", ["ApiTokenRecord", "TokenManagementSessionRecord"])
+@pytest.mark.parametrize("table", ["ApiTokenRecord", "BrowserSessionRecord"])
 def test_credential_digest_is_unique(database_engine: Engine, table: str) -> None:
     """A persisted digest identifies at most one credential of its kind."""
     user_id, _, assignment_id = _auth_owner(database_engine)

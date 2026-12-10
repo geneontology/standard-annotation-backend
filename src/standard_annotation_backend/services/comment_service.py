@@ -6,8 +6,8 @@ from uuid import UUID
 
 from standard_annotation_backend.domain.audit import AuditAction
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     PermissionAction,
-    RequestContext,
     authorize_role,
 )
 from standard_annotation_backend.domain.comments import CommentNotFoundError
@@ -67,7 +67,7 @@ class CommentService:
         annotation_id: UUID,
         *,
         body: str,
-        context: RequestContext,
+        context: AuthorizationContext,
     ) -> AnnotationComment:
         """Create a comment against the annotation's current version.
 
@@ -110,7 +110,7 @@ class CommentService:
         self,
         annotation_id: UUID,
         *,
-        context: RequestContext,
+        context: AuthorizationContext,
         page: PageRequest,
     ) -> ResultPage[AnnotationComment]:
         """List visible comments after authorizing access to the annotation.
@@ -163,7 +163,7 @@ class CommentService:
         comment_id: UUID,
         *,
         body: str,
-        context: RequestContext,
+        context: AuthorizationContext,
     ) -> AnnotationComment:
         """Edit a comment as its author or an annotation administrator.
 
@@ -210,7 +210,7 @@ class CommentService:
         annotation_id: UUID,
         comment_id: UUID,
         *,
-        context: RequestContext,
+        context: AuthorizationContext,
     ) -> None:
         """Soft-delete a comment as its author or an annotation administrator.
 
@@ -265,7 +265,7 @@ def _authorized_comment_for_mutation(
     *,
     annotation_id: UUID,
     comment_id: UUID,
-    context: RequestContext,
+    context: AuthorizationContext,
 ) -> AnnotationCommentRecord:
     """Return a visible comment after author or administrator authorization.
 
@@ -309,7 +309,7 @@ def _record_comment_audit(
     repository: AuditRepository,
     *,
     action: AuditAction,
-    context: RequestContext,
+    context: AuthorizationContext,
     comment: AnnotationComment,
 ) -> None:
     """Add a successful comment mutation to the current transaction.

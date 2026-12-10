@@ -10,14 +10,13 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from request_contexts import real_authentication
 from seeding import unvalidated_create
 from source_provenance import github_provenance
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from standard_annotation_backend.api.dependencies import get_authenticated_context
 from standard_annotation_backend.domain.annotations import Annotation
-from standard_annotation_backend.main import app
 from standard_annotation_backend.persistence.models import (
     AnnotationRecord,
     AnnotationVersionRecord,
@@ -66,11 +65,8 @@ def active_authorization_subjects(
 @pytest.fixture
 def bearer_client(integration_api_client: TestClient) -> Iterator[TestClient]:
     """Authenticate real bearer credentials against the disposable test database."""
-    override = app.dependency_overrides.pop(get_authenticated_context)
-    try:
+    with real_authentication():
         yield integration_api_client
-    finally:
-        app.dependency_overrides[get_authenticated_context] = override
 
 
 @dataclass(frozen=True, slots=True)
@@ -653,7 +649,7 @@ def test_accepted_creation_keeps_proposer_self_access_and_reviewer_audit(
         reviewer = uow.auth.get_user_by_github_login("reviewer")
         assert reviewer is not None
         assignment = uow.auth.list_active_assignments(reviewer.user_id)[0]
-        token = uow.auth.create_token(
+        uow.auth.create_token(
             user_id=reviewer.user_id,
             assignment_id=assignment.assignment_id,
             name="Reviewer",
@@ -661,7 +657,7 @@ def test_accepted_creation_keeps_proposer_self_access_and_reviewer_audit(
             created_at=datetime.now(UTC),
             expires_at=datetime.now(UTC) + timedelta(days=1),
         )
-        reviewer_id, token_id = str(reviewer.user_id), str(token.token_id)
+        reviewer_id = str(reviewer.user_id)
         uow.commit()
     accepted = bearer_client.post(
         f"/change-sets/{resources.creates['own']}/accept",
@@ -688,8 +684,7 @@ def test_accepted_creation_keeps_proposer_self_access_and_reviewer_audit(
             )
         )
         assert audit is not None
-        assert audit.actor_id == reviewer_id and audit.token_id == token_id
-        assert audit.token_name == "Reviewer"
+        assert audit.actor_id == reviewer_id
         assert audit.selected_role == "admin" and audit.selected_scope == "global"
 
 
@@ -699,7 +694,7 @@ def test_all_mutation_audits_persist_the_full_bearer_selection_without_secrets(
     session_factory: sessionmaker[Session],
     writable_annotation: Annotation,
 ) -> None:
-    """Successful direct changes and all proposal transitions record safe token metadata."""
+    """Successful direct changes and all proposal transitions record the actor and grant without secrets."""
     resources = _seed(unit_of_work_factory, writable_annotation, "admin", "group")
     payload = writable_annotation.model_dump(mode="json")
     created = bearer_client.post(
@@ -750,8 +745,6 @@ def test_all_mutation_audits_persist_the_full_bearer_selection_without_secrets(
         }
         for event in events:
             assert event.actor_id == resources.actor
-            assert event.token_id == str(resources.token_id)
-            assert event.token_name == "Authorization tests"
             assert event.selected_role == "admin"
             assert event.selected_scope == "group"
             assert event.selected_group_id == "MGI"

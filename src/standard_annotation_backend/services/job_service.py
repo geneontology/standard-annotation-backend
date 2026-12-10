@@ -10,7 +10,6 @@ from standard_annotation_backend.domain.audit import AuditAction
 from standard_annotation_backend.domain.auth import (
     AuthorizationContext,
     PermissionAction,
-    RequestContext,
     authorize_role,
 )
 from standard_annotation_backend.domain.jobs import (
@@ -104,7 +103,7 @@ class JobService:
     def __init__(self, unit_of_work_factory: UnitOfWorkFactory) -> None:
         self._unit_of_work_factory = unit_of_work_factory
 
-    def get(self, context: RequestContext, job_id: UUID) -> Job:
+    def get(self, context: AuthorizationContext, job_id: UUID) -> Job:
         """Return a job, with its links, when the caller is a global admin.
 
         The role check runs before the lookup, so a denied caller cannot tell
