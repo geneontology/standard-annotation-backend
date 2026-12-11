@@ -40,7 +40,7 @@ def test_comment_openapi_documents_routes_models_and_errors(
         status.HTTP_500_INTERNAL_SERVER_ERROR,
         status.HTTP_503_SERVICE_UNAVAILABLE,
     )
-    assert set(collection["get"]["responses"]) == {"200"} | common_errors
+    assert set(collection["get"]["responses"]) == {"200", "400"} | common_errors
     assert set(collection["post"]["responses"]) == {"201"} | common_errors
     assert set(item["patch"]["responses"]) == {"200"} | common_errors
     assert set(item["delete"]["responses"]) == {"204"} | common_errors

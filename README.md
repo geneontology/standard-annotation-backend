@@ -141,6 +141,19 @@ The page creates tokens for one of the signed-in user's current authorization co
 lists token metadata, and revokes existing tokens. A newly created bearer token is shown
 only once, so copy it to secure storage before closing the confirmation.
 
+## View QC reports
+
+Open <http://localhost:8000/qc-reports> and sign in with GitHub. If you hold more than
+one grant, choose the one to read reports with. There are three pages.
+
+- `/qc-reports` lists the reports, newest first.
+- `/qc-reports/{report_id}` shows one report's counts by group and by issue type, and
+  the reference data it used.
+- `/qc-reports/{report_id}/findings` lists one report's findings. You can filter them by
+  issue type and by group.
+
+Each page has its own URL, so you can share a link to what you are reading.
+
 ## Use a bearer token
 
 Keep tokens out of source files, logs, URLs, and shell history. Assuming an issued token

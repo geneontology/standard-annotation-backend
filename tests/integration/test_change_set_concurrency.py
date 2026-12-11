@@ -6,7 +6,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from threading import Barrier, Event, Timer
 from time import monotonic
 from typing import Never
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from refresh_helpers import TEST_ONTOLOGIES
@@ -15,9 +15,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from standard_annotation_backend.domain.annotations import Annotation
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.change_sets import (
     ChangeSetStateError,
@@ -60,26 +60,20 @@ def active_concurrent_subjects(
 
 GUARD_SECONDS = 10
 OBSERVATION_SECONDS = 3
-PROPOSER = RequestContext(
+PROPOSER = AuthorizationContext(
     actor_id="proposer",
-    token_id=uuid4(),
-    token_name="Test proposer",
     role=AuthorizationRole.EDIT,
     scope=AuthorizationScope.GLOBAL,
     group_id=None,
 )
-FIRST_REVIEWER = RequestContext(
+FIRST_REVIEWER = AuthorizationContext(
     actor_id="first-reviewer",
-    token_id=uuid4(),
-    token_name="Test reviewer 1",
     role=AuthorizationRole.ADMIN,
     scope=AuthorizationScope.GLOBAL,
     group_id=None,
 )
-SECOND_REVIEWER = RequestContext(
+SECOND_REVIEWER = AuthorizationContext(
     actor_id="second-reviewer",
-    token_id=uuid4(),
-    token_name="Test reviewer 2",
     role=AuthorizationRole.ADMIN,
     scope=AuthorizationScope.GLOBAL,
     group_id=None,
@@ -296,7 +290,7 @@ def _propose_create(factory: UnitOfWorkFactory, annotation: Annotation) -> UUID:
     return proposed.change_set_id
 
 
-def _accept(change_set_id: UUID, context: RequestContext) -> Operation:
+def _accept(change_set_id: UUID, context: AuthorizationContext) -> Operation:
     def accept(factory: UnitOfWorkFactory) -> AcceptedChangeSet:
         return ChangeSetService(factory, TEST_ONTOLOGIES).accept(
             change_set_id, context=context

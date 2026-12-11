@@ -235,11 +235,16 @@ falls under.
 **Grant.** One role and scope assigned to a user, for `self` and `group` scopes in a
 named group. Grants come from go-site `users.yaml` through authorization refreshes.
 
-**Bearer token.** The credential every API request carries. A user creates named,
-expiring tokens in the token management interface after signing in with GitHub. Each
-token is bound to one of the user's grants: a `self` or `group` grant gives a token
-restricted to that group, which also becomes the default owning group of annotations
-it creates. See [Bearer Token Context](../ARCHITECTURE.md#bearer-token-context).
+**Bearer token.** The credential programmatic clients send with API requests. Every
+write needs one. A user creates named, expiring tokens in the token management interface
+after signing in with GitHub. Each token is bound to one of the user's grants. A token
+bound to a `self` or `group` grant is restricted to that grant's group. That group is
+also the default owning group of the annotations the token creates. See
+[Bearer Token Context](../ARCHITECTURE.md#bearer-token-context).
+
+**Browser session.** What a browser holds for 24 hours after its user signs in with
+GitHub. It reads the API under one of the user's grants, named by the `SABE-Grant`
+header. It cannot write. See [API Authentication](../ARCHITECTURE.md#api-authentication).
 
 **Actor.** The identity recorded as having performed an action: a user, or a process
 such as `scheduler` or `cli`.

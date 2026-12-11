@@ -117,6 +117,8 @@ not make repositories depend on FastAPI, HTTP headers, or API response models.
 - Support Python 3.13 and provide type annotations for new and changed Python code.
 - Follow the Ruff formatting and lint configuration in `pyproject.toml`.
 - Use constants from `fastapi.status` instead of bare integers for HTTP status codes.
+- In JavaScript, always use braces for the body of an `if` or `else`, even when it is a
+  single statement.
 - Use Pydantic models at untrusted data boundaries and reuse the schema-generated
   Standard Annotation model rather than duplicating it.
 - Use Pydantic models for untrusted input, public API schemas, and other runtime

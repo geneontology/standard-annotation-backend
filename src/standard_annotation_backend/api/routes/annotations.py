@@ -11,10 +11,12 @@ from standard_annotation_backend.api.dependencies import (
     MalformedIfMatchError,
     get_annotation_service,
     get_authenticated_context,
+    get_reading_context,
     require_expected_version,
 )
 from standard_annotation_backend.api.errors import (
     BEARER_ERRORS,
+    READ_ERRORS,
     RequestValidationFailedError,
     error_responses,
 )
@@ -44,7 +46,7 @@ from standard_annotation_backend.domain.annotations import (
     InvalidAnnotationPayloadError,
     StaleAnnotationVersionError,
 )
-from standard_annotation_backend.domain.auth import RequestContext
+from standard_annotation_backend.domain.auth import AuthorizationContext
 from standard_annotation_backend.domain.pagination import InvalidCursorError
 from standard_annotation_backend.domain.semantic_validation.facts import (
     ReferenceDataUnavailableError,
@@ -54,7 +56,6 @@ from standard_annotation_backend.services.annotation_service import AnnotationSe
 router = APIRouter(
     prefix="/annotations",
     tags=["annotations"],
-    dependencies=[Depends(get_authenticated_context)],
     responses=error_responses(*BEARER_ERRORS, RequestValidationFailedError),
 )
 
@@ -100,11 +101,17 @@ def _reject_unknown_query_parameters(request: Request) -> None:
 @router.get(
     "",
     response_model=AnnotationPageResponse,
-    dependencies=[Depends(_reject_unknown_query_parameters)],
+    # Authenticate before checking query parameters, so a request without
+    # credentials always gets 401. FastAPI caches the dependency for the
+    # request, so the `context` parameter reuses this result.
+    dependencies=[
+        Depends(get_reading_context),
+        Depends(_reject_unknown_query_parameters),
+    ],
     # Route-level entries replace the router's entries for the same status, so
     # the bearer and request-validation errors are listed again here.
     responses=error_responses(
-        *BEARER_ERRORS,
+        *READ_ERRORS,
         UnknownQueryParameterError,
         UnsupportedFilterError,
         ClosureTermRequiredError,
@@ -117,7 +124,7 @@ def _reject_unknown_query_parameters(request: Request) -> None:
 )
 def list_annotations(
     service: Annotated[AnnotationService, Depends(get_annotation_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
     query: Annotated[AnnotationListQuery, Query()],
 ) -> AnnotationPageResponse:
     """Return active annotations that match every supplied filter.
@@ -174,7 +181,7 @@ def create_annotation(
     ],
     response: Response,
     service: Annotated[AnnotationService, Depends(get_annotation_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> AnnotationResource:
     """Create an annotation from data submitted directly through the API.
 
@@ -202,14 +209,16 @@ def create_annotation(
     response_model=AnnotationResource,
     responses={
         status.HTTP_200_OK: {"headers": {"ETag": _ETAG_RESPONSE_HEADER}},
-        **error_responses(AnnotationNotFoundError),
+        # Route-level entries replace the router's entries for the same status, so
+        # the bearer errors are listed again here, within the read errors.
+        **error_responses(*READ_ERRORS, AnnotationNotFoundError),
     },
 )
 def get_annotation(
     annotation_id: UUID,
     response: Response,
     service: Annotated[AnnotationService, Depends(get_annotation_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
 ) -> AnnotationResource:
     """Return the latest state of an active annotation.
 
@@ -256,9 +265,11 @@ def patch_annotation(
         Body(openapi_examples=ANNOTATION_PATCH_EXAMPLES),
     ],
     response: Response,
+    # Dependencies run in parameter order. Authenticating before reading
+    # `If-Match` refuses a request without credentials with 401.
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
     expected_version: Annotated[int, Depends(require_expected_version)],
     service: Annotated[AnnotationService, Depends(get_annotation_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
 ) -> AnnotationResource:
     """Replace selected fields and save a new annotation version.
 
@@ -298,9 +309,11 @@ def patch_annotation(
 )
 def delete_annotation(
     annotation_id: UUID,
+    # Dependencies run in parameter order. Authenticating before reading
+    # `If-Match` refuses a request without credentials with 401.
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
     expected_version: Annotated[int, Depends(require_expected_version)],
     service: Annotated[AnnotationService, Depends(get_annotation_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
 ) -> Response:
     """Mark an annotation as deleted while preserving its saved versions.
 

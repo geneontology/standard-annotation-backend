@@ -8,10 +8,12 @@ from fastapi import APIRouter, Body, Depends, Query, Response, status
 from standard_annotation_backend.api.dependencies import (
     get_authenticated_context,
     get_comment_service,
+    get_reading_context,
     only_query_parameters,
 )
 from standard_annotation_backend.api.errors import (
     BEARER_ERRORS,
+    READ_ERRORS,
     RequestValidationFailedError,
     error_responses,
 )
@@ -29,7 +31,7 @@ from standard_annotation_backend.domain.annotation_search import (
     UnknownQueryParameterError,
 )
 from standard_annotation_backend.domain.annotations import AnnotationNotFoundError
-from standard_annotation_backend.domain.auth import RequestContext
+from standard_annotation_backend.domain.auth import AuthorizationContext
 from standard_annotation_backend.domain.comments import CommentNotFoundError
 from standard_annotation_backend.domain.pagination import InvalidCursorError
 from standard_annotation_backend.services.comment_service import CommentService
@@ -37,7 +39,6 @@ from standard_annotation_backend.services.comment_service import CommentService
 router = APIRouter(
     prefix="/annotations/{annotation_id}/comments",
     tags=["annotation comments"],
-    dependencies=[Depends(get_authenticated_context)],
     responses=error_responses(
         *BEARER_ERRORS,
         AnnotationNotFoundError,
@@ -49,17 +50,26 @@ router = APIRouter(
 @router.get(
     "",
     response_model=AnnotationCommentPageResponse,
-    dependencies=[Depends(only_query_parameters(PageQuery))],
+    # Authenticate before checking query parameters, so a request without
+    # credentials always gets 401. FastAPI caches the dependency for the
+    # request, so the `context` parameter reuses this result.
+    dependencies=[
+        Depends(get_reading_context),
+        Depends(only_query_parameters(PageQuery)),
+    ],
     # Route-level entries replace the router's entries for the same status, so
-    # the request-validation error is listed again here.
+    # the bearer and request-validation errors are listed again here.
     responses=error_responses(
-        UnknownQueryParameterError, InvalidCursorError, RequestValidationFailedError
+        *READ_ERRORS,
+        UnknownQueryParameterError,
+        InvalidCursorError,
+        RequestValidationFailedError,
     ),
 )
 def list_annotation_comments(
     annotation_id: UUID,
     service: Annotated[CommentService, Depends(get_comment_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
     query: Annotated[PageQuery, Query()],
 ) -> AnnotationCommentPageResponse:
     """Return visible comments for an accessible annotation, oldest first.
@@ -108,7 +118,7 @@ def create_annotation_comment(
     ],
     response: Response,
     service: Annotated[CommentService, Depends(get_comment_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> AnnotationCommentResource:
     """Create a comment against the annotation's current version.
 
@@ -142,7 +152,7 @@ def edit_annotation_comment(
         Body(openapi_examples=ANNOTATION_COMMENT_EDIT_EXAMPLES),
     ],
     service: Annotated[CommentService, Depends(get_comment_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> AnnotationCommentResource:
     """Edit an annotation comment as its author or an administrator.
 
@@ -175,7 +185,7 @@ def delete_annotation_comment(
     annotation_id: UUID,
     comment_id: UUID,
     service: Annotated[CommentService, Depends(get_comment_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> Response:
     """Soft-delete an annotation comment as its author or an administrator.
 

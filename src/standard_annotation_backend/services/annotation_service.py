@@ -18,8 +18,8 @@ from standard_annotation_backend.domain.annotations import (
 )
 from standard_annotation_backend.domain.audit import AuditAction
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     PermissionAction,
-    RequestContext,
     authorize_role,
     derive_creation_group,
 )
@@ -113,7 +113,7 @@ class AnnotationService:
         self,
         *,
         payload: object,
-        context: RequestContext,
+        context: AuthorizationContext,
         owning_group_id: str | None = None,
     ) -> CurrentAnnotation:
         """Validate and create an annotation submitted through the API.
@@ -157,7 +157,9 @@ class AnnotationService:
             unit_of_work.commit()
         return result
 
-    def get(self, annotation_id: UUID, *, context: RequestContext) -> CurrentAnnotation:
+    def get(
+        self, annotation_id: UUID, *, context: AuthorizationContext
+    ) -> CurrentAnnotation:
         """Return the latest state of an active annotation.
 
         Args:
@@ -188,7 +190,7 @@ class AnnotationService:
         *,
         changes: dict[str, object],
         expected_version: int,
-        context: RequestContext,
+        context: AuthorizationContext,
     ) -> CurrentAnnotation:
         """Replace selected fields and save a new annotation version.
 
@@ -259,7 +261,7 @@ class AnnotationService:
         annotation_id: UUID,
         *,
         expected_version: int,
-        context: RequestContext,
+        context: AuthorizationContext,
     ) -> None:
         """Mark an annotation as deleted while preserving its version history.
 
@@ -298,7 +300,7 @@ class AnnotationService:
     def list(
         self,
         *,
-        context: RequestContext,
+        context: AuthorizationContext,
         criteria: AnnotationFilter,
         page: PageRequest,
     ) -> ResultPage[CurrentAnnotation]:
@@ -367,7 +369,7 @@ class AnnotationService:
         self,
         annotation_id: UUID,
         *,
-        context: RequestContext,
+        context: AuthorizationContext,
         page: PageRequest,
     ) -> ResultPage[AnnotationVersion]:
         """Return saved versions of an annotation from oldest to newest.
@@ -418,7 +420,7 @@ class AnnotationService:
         annotation_id: UUID,
         version: int,
         *,
-        context: RequestContext,
+        context: AuthorizationContext,
     ) -> AnnotationVersion:
         """Return one previously saved state of an annotation.
 
@@ -455,7 +457,7 @@ def _record_annotation_audit(
     repository: AuditRepository,
     *,
     action: AuditAction,
-    context: RequestContext,
+    context: AuthorizationContext,
     annotation: CurrentAnnotation,
 ) -> None:
     AuditService(repository).record_annotation_mutation(

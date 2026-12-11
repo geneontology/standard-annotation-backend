@@ -177,20 +177,20 @@ def test_digest_lookup_rejects_expiry_inactive_assignments_and_missing_credentia
             created_at=now,
             expires_at=now + timedelta(days=1),
         )
-        management = uow.auth.create_management_session(
+        management = uow.auth.create_browser_session(
             user_id=owner.user_id,
             digest="c" * 64,
             created_at=now,
             expires_at=now + timedelta(minutes=15),
         )
-        loaded = uow.auth.get_active_management_session("c" * 64, now=now)
+        loaded = uow.auth.get_active_browser_session("c" * 64, now=now)
         assert loaded is not None
         assert loaded.owner.user_id == owner.user_id
         assert uow.auth.get_active_token("d" * 64, now=now) is None
-        assert uow.auth.get_active_management_session("d" * 64, now=now) is None
+        assert uow.auth.get_active_browser_session("d" * 64, now=now) is None
         assert uow.auth.get_active_token("b" * 64, now=now + timedelta(days=1)) is None
         assert (
-            uow.auth.get_active_management_session(
+            uow.auth.get_active_browser_session(
                 "c" * 64, now=now + timedelta(minutes=15)
             )
             is None
@@ -200,13 +200,13 @@ def test_digest_lookup_rejects_expiry_inactive_assignments_and_missing_credentia
         assert uow.auth.get_active_token("b" * 64, now=now) is None
         management.revoked_at = now
         uow.auth.session.flush()
-        assert uow.auth.get_active_management_session("c" * 64, now=now) is None
+        assert uow.auth.get_active_browser_session("c" * 64, now=now) is None
         management.revoked_at = None
         assignment.is_active = True
         owner.is_active = False
         uow.auth.session.flush()
         assert uow.auth.get_active_token("b" * 64, now=now) is None
-        assert uow.auth.get_active_management_session("c" * 64, now=now) is None
+        assert uow.auth.get_active_browser_session("c" * 64, now=now) is None
 
 
 def test_failed_sync_preserves_previous_state_and_provenance(
@@ -260,3 +260,47 @@ def test_duplicate_grants_in_one_sync_share_assignment_identity(
         }
         assert len(assignments) == 2
         uow.commit()
+
+
+def test_re_adding_a_user_revokes_sessions_stored_while_they_were_removed(
+    unit_of_work_factory: UnitOfWorkFactory,
+) -> None:
+    """A user added back does not find a session that was stored while removed.
+
+    A sign-in can read the user as active, then store its session after a refresh
+    has removed the user and revoked their sessions. Adding the user back revokes
+    that session too.
+    """
+    curator = SyncUser(
+        "curator", "Curator", (SyncAuthorization("read", "group", "MGI"),)
+    )
+    now = datetime.now(UTC)
+
+    def refresh(revision: str, *users: SyncUser) -> None:
+        with unit_of_work_factory() as uow:
+            uow.auth.replace_authorizations(
+                users=users,
+                provenance=github_provenance(revision * 40, "test/repo"),
+                summary={},
+            )
+            uow.commit()
+
+    refresh("a", curator)
+    with unit_of_work_factory() as uow:
+        owner = uow.auth.get_user_by_github_login("curator")
+        assert owner is not None
+        user_id = owner.user_id
+    refresh("b")
+    with unit_of_work_factory() as uow:
+        uow.auth.create_browser_session(
+            user_id=user_id,
+            digest="e" * 64,
+            created_at=now,
+            expires_at=now + timedelta(hours=24),
+        )
+        uow.commit()
+
+    refresh("c", curator)
+
+    with unit_of_work_factory() as uow:
+        assert uow.auth.get_active_browser_session("e" * 64, now=now) is None

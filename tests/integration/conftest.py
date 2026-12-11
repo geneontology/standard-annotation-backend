@@ -17,10 +17,7 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from alembic import command
-from standard_annotation_backend.api.dependencies import (
-    get_authenticated_context,
-    get_unit_of_work_factory,
-)
+from standard_annotation_backend.api.dependencies import get_unit_of_work_factory
 from standard_annotation_backend.config import get_settings
 from standard_annotation_backend.domain.annotations import (
     Annotation,
@@ -28,9 +25,9 @@ from standard_annotation_backend.domain.annotations import (
     ChangeSource,
 )
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.main import app
 from standard_annotation_backend.persistence.database import (
@@ -122,7 +119,7 @@ APPLICATION_TABLES = (
     "ontology_snapshot_detail",
     "reference_snapshot",
     "api_token",
-    "token_management_session",
+    "browser_session",
     "authorization_assignment",
     "authorization_refresh",
     "sabe_user",
@@ -283,15 +280,19 @@ def integration_api_client(
     Yields:
         A client whose requests use the test database and a fixed test identity.
     """
+    # Imported here because unit tests import this module without the
+    # integration directory on the import path.
+    from request_contexts import use_context
+
     previous_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_unit_of_work_factory] = lambda: unit_of_work_factory
-    app.dependency_overrides[get_authenticated_context] = lambda: RequestContext(
-        actor_id="api-test-user",
-        token_id=UUID("00000000-0000-0000-0000-000000000501"),
-        token_name="Integration tests",
-        role=AuthorizationRole.ADMIN,
-        scope=AuthorizationScope.GLOBAL,
-        group_id=None,
+    use_context(
+        AuthorizationContext(
+            actor_id="api-test-user",
+            role=AuthorizationRole.ADMIN,
+            scope=AuthorizationScope.GLOBAL,
+            group_id=None,
+        )
     )
     try:
         with TestClient(app) as test_client:

@@ -7,8 +7,8 @@ The report's counts by group and by issue type are kept permanently, but its
 findings are deleted when a newer report with the same scope completes.
 """
 
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Annotated
 from uuid import UUID
 
@@ -119,6 +119,12 @@ class QcFinding:
         issue_types: Each issue type the report counts the finding under, once,
             in catalog order when recorded. A stored finding keeps the types it
             was recorded with.
+        annotation: The stored data of the checked version. It is `None` when
+            the data was not loaded, or when that version no longer exists.
+            Its fields normally follow the Standard Annotation schema, but may
+            not when the finding has structural issues.
+        annotation_loaded: Whether the data was looked up, so that a `None`
+            `annotation` means the version no longer exists.
     """
 
     annotation_id: UUID
@@ -127,6 +133,8 @@ class QcFinding:
     created_by: str
     issues: tuple[ValidationIssue, ...]
     issue_types: tuple[str, ...]
+    annotation: Mapping[str, object] | None = None
+    annotation_loaded: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,10 +181,13 @@ class QcGroupCounts:
     Attributes:
         annotations_checked: The group's annotations that were validated.
         annotations_with_issues: The group's annotations given a finding.
+        by_issue_type: The number of the group's annotations with each issue
+            type, keyed by issue type value.
     """
 
     annotations_checked: int
     annotations_with_issues: int
+    by_issue_type: Mapping[str, int] = field(default_factory=dict)
 
 
 class QcReportNotFoundError(NotFoundError):

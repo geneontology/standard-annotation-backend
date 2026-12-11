@@ -20,9 +20,9 @@ from sqlalchemy import Engine, event
 from standard_annotation_backend.domain.annotation_search import AnnotationFilter
 from standard_annotation_backend.domain.annotations import Annotation, ChangeSource
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.jobs import (
     JobFilters,
@@ -41,10 +41,8 @@ from standard_annotation_backend.services.qc_report_service import QcReportServi
 
 pytestmark = pytest.mark.usefixtures("active_annotation_subjects")
 
-READER = RequestContext(
+READER = AuthorizationContext(
     actor_id="reader",
-    token_id=UUID("00000000-0000-0000-0000-000000000701"),
-    token_name="Reader",
     role=AuthorizationRole.ADMIN,
     scope=AuthorizationScope.GLOBAL,
     group_id=None,

@@ -13,11 +13,13 @@ from fastapi import APIRouter, Body, Depends, Query, status
 from standard_annotation_backend.api.dependencies import (
     get_authenticated_context,
     get_job_service,
+    get_reading_context,
     get_unit_of_work_factory,
     only_query_parameters,
 )
 from standard_annotation_backend.api.errors import (
     BEARER_ERRORS,
+    READ_ERRORS,
     RequestValidationFailedError,
     error_responses,
 )
@@ -45,7 +47,7 @@ from standard_annotation_backend.domain.annotation_search import (
     UnknownQueryParameterError,
 )
 from standard_annotation_backend.domain.auth import (
-    RequestContext,
+    AuthorizationContext,
 )
 from standard_annotation_backend.domain.jobs import JobNotFoundError
 from standard_annotation_backend.domain.pagination import InvalidCursorError
@@ -66,7 +68,6 @@ from standard_annotation_backend.workers import tasks
 router = APIRouter(
     prefix="/admin",
     tags=["admin operations"],
-    dependencies=[Depends(get_authenticated_context)],
     responses=error_responses(*BEARER_ERRORS),
 )
 
@@ -108,7 +109,7 @@ def get_qc_report_start_service(
 
 def _start(
     service: RefreshStartService,
-    context: RequestContext,
+    context: AuthorizationContext,
     kind: RefreshKindName,
     source_key: str | None,
 ) -> RefreshJobsResource:
@@ -133,7 +134,7 @@ def _start(
 )
 def refresh_authorization(
     service: Annotated[RefreshStartService, Depends(get_refresh_start_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> RefreshJobsResource:
     """Start a refresh of the single authorization source."""
     return _start(service, context, RefreshKindName.AUTHORIZATION, None)
@@ -155,7 +156,7 @@ def refresh_authorization(
 )
 def refresh_rules(
     service: Annotated[RefreshStartService, Depends(get_refresh_start_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> RefreshJobsResource:
     """Start a refresh of the single GO Rule data source."""
     return _start(service, context, RefreshKindName.RULES, None)
@@ -182,7 +183,7 @@ def refresh_ontologies(
         RefreshRequest, Body(openapi_examples=ONTOLOGY_REFRESH_EXAMPLES)
     ],
     service: Annotated[RefreshStartService, Depends(get_refresh_start_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> RefreshJobsResource:
     """Start refreshes of one or every configured ontology source."""
     return _start(service, context, RefreshKindName.ONTOLOGY, request.source_key)
@@ -204,7 +205,7 @@ def refresh_ontologies(
 def refresh_entities(
     request: Annotated[RefreshRequest, Body(openapi_examples=ENTITY_REFRESH_EXAMPLES)],
     service: Annotated[RefreshStartService, Depends(get_refresh_start_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> RefreshJobsResource:
     """Start refreshes of one or every configured entity source."""
     return _start(service, context, RefreshKindName.ENTITY, request.source_key)
@@ -243,7 +244,7 @@ def refresh_annotations(
         RefreshRequest, Body(openapi_examples=ANNOTATION_REFRESH_EXAMPLES)
     ],
     service: Annotated[RefreshStartService, Depends(get_refresh_start_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> RefreshJobsResource:
     """Start GPAD refreshes of one or every GPAD-managed group."""
     return _start(service, context, RefreshKindName.ANNOTATION, request.source_key)
@@ -274,7 +275,7 @@ def refresh_annotations(
 def cut_over_annotations(
     request: AnnotationCutoverRequest,
     service: Annotated[RefreshStartService, Depends(get_refresh_start_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> RefreshJobsResource:
     """Start the cutover job for one annotation source."""
     job = service.start_cutover(context=context, source_key=request.source_key)
@@ -302,7 +303,7 @@ def cut_over_annotations(
 def start_qc_report(
     request: Annotated[QcReportRequest, Body(openapi_examples=QC_REPORT_EXAMPLES)],
     service: Annotated[QcReportStartService, Depends(get_qc_report_start_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_authenticated_context)],
 ) -> JobResource:
     """Start a QC report, or return the queued report of the same scope."""
     return JobResource.from_service(service.start(context, request.owning_group_id))
@@ -311,9 +312,20 @@ def start_qc_report(
 @router.get(
     "/jobs",
     response_model=JobPageResponse,
-    dependencies=[Depends(only_query_parameters(JobListQuery))],
+    # Authenticate before checking query parameters, so a request without
+    # credentials always gets 401. FastAPI caches the dependency for the
+    # request, so the `context` parameter reuses this result.
+    dependencies=[
+        Depends(get_reading_context),
+        Depends(only_query_parameters(JobListQuery)),
+    ],
+    # Route-level entries replace the router's entries for the same status, so
+    # the bearer errors are listed again here, within the read errors.
     responses=error_responses(
-        UnknownQueryParameterError, InvalidCursorError, RequestValidationFailedError
+        *READ_ERRORS,
+        UnknownQueryParameterError,
+        InvalidCursorError,
+        RequestValidationFailedError,
     ),
     summary="List jobs",
     description=(
@@ -326,7 +338,7 @@ def start_qc_report(
 )
 def list_jobs(
     service: Annotated[JobService, Depends(get_job_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
     query: Annotated[JobListQuery, Query()],
 ) -> JobPageResponse:
     """Return one page of matching jobs, newest first, to a global admin."""
@@ -340,7 +352,11 @@ def list_jobs(
 @router.get(
     "/jobs/{job_id}",
     response_model=JobResource,
-    responses=error_responses(JobNotFoundError, RequestValidationFailedError),
+    # Route-level entries replace the router's entries for the same status, so
+    # the bearer errors are listed again here, within the read errors.
+    responses=error_responses(
+        *READ_ERRORS, JobNotFoundError, RequestValidationFailedError
+    ),
     summary="Read a job",
     description=(
         "Return a job's status, parameters, progress, warnings, and result. Also "
@@ -352,7 +368,7 @@ def list_jobs(
 def get_job(
     job_id: UUID,
     service: Annotated[JobService, Depends(get_job_service)],
-    context: Annotated[RequestContext, Depends(get_authenticated_context)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
 ) -> JobResource:
     """Return job status to an administrator with global scope."""
     return JobResource.from_service(service.get(context, job_id))

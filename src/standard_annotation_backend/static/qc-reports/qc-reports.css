@@ -1,0 +1,225 @@
+/* A plain document style for the QC report pages. */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+:root {
+  color-scheme: light;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  line-height: 1.5;
+  --page: #ffffff;
+  --text: #17212b;
+  --muted-line: #d5dde4;
+  --line: #8998a7;
+  --link: #145da0;
+  --link-dark: #0c467c;
+  --danger: #a52a2a;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+}
+
+main {
+  width: min(84rem, calc(100% - 2rem));
+  margin: 1.5rem auto 4rem;
+}
+
+/* The findings table has many columns, so its page uses the whole window. */
+main.wide {
+  width: calc(100% - 2rem);
+}
+
+a {
+  color: var(--link);
+}
+
+a:hover {
+  color: var(--link-dark);
+}
+
+p {
+  margin: 0.75rem 0;
+}
+
+h1 {
+  margin: 1.5rem 0 1rem;
+  font-size: 1.75rem;
+  line-height: 1.25;
+}
+
+h2 {
+  margin: 2rem 0 0.75rem;
+  font-size: 1.3rem;
+  line-height: 1.3;
+}
+
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 2rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.page-header p {
+  margin: 0.25rem 0;
+}
+
+.site-name {
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.account {
+  text-align: right;
+}
+
+.button,
+button {
+  display: inline-block;
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--link);
+  border-radius: 0.25rem;
+  background: var(--link);
+  color: white;
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:hover,
+button:hover {
+  border-color: var(--link-dark);
+  background: var(--link-dark);
+  color: white;
+}
+
+.secondary {
+  margin-left: 0.5rem;
+  padding: 0.15rem 0.6rem;
+  border-color: var(--line);
+  background: white;
+  color: var(--text);
+}
+
+.secondary:hover {
+  border-color: var(--line);
+  background: var(--muted-line);
+  color: var(--text);
+}
+
+a:focus-visible,
+button:focus-visible,
+select:focus-visible {
+  outline: 3px solid #f2b705;
+  outline-offset: 2px;
+}
+
+select {
+  margin-left: 0.5rem;
+  padding: 0.2rem 0.4rem;
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+  background: white;
+  color: var(--text);
+  font: inherit;
+}
+
+table {
+  width: 100%;
+  margin: 1rem 0;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.4rem 1rem 0.4rem 0;
+  border-bottom: 1px solid var(--muted-line);
+  text-align: left;
+  vertical-align: top;
+}
+
+thead th {
+  border-bottom: 1px solid var(--line);
+}
+
+/* Row headers name a group, an issue type, or a source, and read as ordinary text. */
+tbody th {
+  font-weight: 400;
+}
+
+/* A table with a column per group scrolls sideways rather than squeezing its text. */
+.table-scroll {
+  overflow-x: auto;
+}
+
+/* Counts and other numbers line up on their last digit. */
+.number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+dt {
+  font-weight: 700;
+}
+
+dd {
+  margin: 0 0 0.5rem 1.5rem;
+}
+
+dd table {
+  margin: 0.25rem 0 1rem;
+}
+
+.paging > * + * {
+  margin-left: 1.5rem;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+  margin: 1rem 0;
+}
+
+/* Identifiers, dates, and other single values stay on one line. */
+.nowrap {
+  white-space: nowrap;
+}
+
+/* The findings table packs eleven columns, so its text is a little smaller. */
+.findings {
+  font-size: 0.875rem;
+}
+
+.findings th,
+.findings td {
+  padding-right: 0.75rem;
+}
+
+/* Each issue is on its own line, and the cell is wide enough to read them. */
+.issues {
+  min-width: 18rem;
+}
+
+.issues ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.issues li + li {
+  margin-top: 0.4rem;
+}
+
+.error {
+  color: var(--danger);
+  font-weight: 700;
+}

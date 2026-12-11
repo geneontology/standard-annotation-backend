@@ -8,9 +8,9 @@ from uuid import uuid4
 import pytest
 
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.change_sets import (
     InvalidChangeSetError,
@@ -52,10 +52,8 @@ def test_invalid_create_envelope_is_rejected_before_transaction(
             payload=payload,
             owning_group_id=group,
             reason=reason,
-            context=RequestContext(
+            context=AuthorizationContext(
                 actor_id="proposer",
-                token_id=uuid4(),
-                token_name="Test proposer",
                 role=AuthorizationRole.EDIT,
                 scope=AuthorizationScope.GLOBAL,
                 group_id=None,
@@ -74,10 +72,8 @@ def test_invalid_create_annotation_is_located_at_the_body_annotation_field() -> 
             payload={"value": float("inf")},
             owning_group_id="group",
             reason="reason",
-            context=RequestContext(
+            context=AuthorizationContext(
                 actor_id="proposer",
-                token_id=uuid4(),
-                token_name="Test proposer",
                 role=AuthorizationRole.EDIT,
                 scope=AuthorizationScope.GLOBAL,
                 group_id=None,
@@ -99,10 +95,8 @@ def test_rejection_requires_nonblank_reason_without_opening_transaction(
         service.reject(
             uuid4(),
             review_reason=reason,
-            context=RequestContext(
+            context=AuthorizationContext(
                 actor_id="reviewer",
-                token_id=uuid4(),
-                token_name="Test reviewer",
                 role=AuthorizationRole.ADMIN,
                 scope=AuthorizationScope.GLOBAL,
                 group_id=None,
@@ -124,10 +118,8 @@ def test_proposals_require_strict_positive_base_version(
             uuid4(),
             base_version=version,
             reason="Review",
-            context=RequestContext(
+            context=AuthorizationContext(
                 actor_id="proposer",
-                token_id=uuid4(),
-                token_name="Test proposer",
                 role=AuthorizationRole.EDIT,
                 scope=AuthorizationScope.GLOBAL,
                 group_id=None,
@@ -152,10 +144,8 @@ def test_acceptance_rejects_nontext_review_reason_before_transaction(
         service.accept(
             uuid4(),
             review_reason=cast(str, reason),
-            context=RequestContext(
+            context=AuthorizationContext(
                 actor_id="reviewer",
-                token_id=uuid4(),
-                token_name="Test reviewer",
                 role=AuthorizationRole.ADMIN,
                 scope=AuthorizationScope.GLOBAL,
                 group_id=None,

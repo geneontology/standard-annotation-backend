@@ -17,9 +17,9 @@ from standard_annotation_backend.domain.annotations import (
     ChangeSource,
 )
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.comments import (
     CommentNotFoundError,
@@ -392,10 +392,8 @@ def test_comment_list_does_not_wait_for_an_uncommitted_parent_deletion(
     service = CommentService(
         create_unit_of_work_factory(create_session_factory(impatient_engine))
     )
-    context = RequestContext(
+    context = AuthorizationContext(
         actor_id="reader",
-        token_id=uuid4(),
-        token_name="reader token",
         role=AuthorizationRole.READ,
         scope=AuthorizationScope.GLOBAL,
         group_id=None,

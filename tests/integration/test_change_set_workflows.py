@@ -1,7 +1,7 @@
 """Verify atomic change-set review workflows with PostgreSQL."""
 
 from collections.abc import Sequence
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from refresh_helpers import TEST_ONTOLOGIES
@@ -14,9 +14,9 @@ from standard_annotation_backend.domain.annotations import (
     ChangeSource,
 )
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.change_sets import (
     ChangeSetStateError,
@@ -40,20 +40,16 @@ from standard_annotation_backend.services.change_set_service import (
     ChangeSetService,
 )
 
-PROPOSER = RequestContext(
+PROPOSER = AuthorizationContext(
     actor_id="proposer",
-    token_id=uuid4(),
-    token_name="Test proposer",
     role=AuthorizationRole.EDIT,
     scope=AuthorizationScope.GLOBAL,
     group_id=None,
 )
 
 pytestmark = pytest.mark.usefixtures("active_annotation_subjects")
-REVIEWER = RequestContext(
+REVIEWER = AuthorizationContext(
     actor_id="reviewer",
-    token_id=uuid4(),
-    token_name="Test reviewer",
     role=AuthorizationRole.ADMIN,
     scope=AuthorizationScope.GLOBAL,
     group_id=None,
@@ -132,14 +128,6 @@ def test_create_preview_preserves_annotations_and_acceptance_records_history(
         ]
         assert [item.actor_id for item in events] == ["proposer", "reviewer"]
         assert all(item.change_set_id == proposed.change_set_id for item in events)
-        assert [item.token_id for item in events] == [
-            str(PROPOSER.token_id),
-            str(REVIEWER.token_id),
-        ]
-        assert [item.token_name for item in events] == [
-            "Test proposer",
-            "Test reviewer",
-        ]
         assert [item.selected_role for item in events] == ["edit", "admin"]
         assert all(item.selected_scope == "global" for item in events)
         assert events[-1].annotation_id == accepted.annotation_id

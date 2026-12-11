@@ -8,7 +8,7 @@ Page constructors convert each item through its resource constructor.
 
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from fastapi import Body
@@ -18,7 +18,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     WithJsonSchema,
+    model_serializer,
 )
 
 from standard_annotation_backend.api.dependencies import (
@@ -57,6 +59,9 @@ from standard_annotation_backend.refresh.sources import SourceKey
 from standard_annotation_backend.services.annotation_service import (
     AnnotationVersion,
     CurrentAnnotation,
+)
+from standard_annotation_backend.services.browser_session_service import (
+    SessionDescription,
 )
 from standard_annotation_backend.services.change_set_service import (
     AcceptedChangeSet,
@@ -844,6 +849,68 @@ class TokenListResponse(BaseModel):
     items: list[TokenResource]
 
 
+class SessionUserResource(BaseModel):
+    """Identify the user who signed in."""
+
+    user_id: UUID
+    github_login: str
+    display_name: str | None
+
+
+class GrantResource(BaseModel):
+    """Describe one of the signed-in user's current grants."""
+
+    grant_id: UUID = Field(description="Identifier of the authorization assignment.")
+    role: AuthorizationRole
+    scope: AuthorizationScope
+    group_id: str | None = Field(
+        description="The grant's group, or `null` for a global grant."
+    )
+
+
+class SessionResource(BaseModel):
+    """Describe the browser's current session."""
+
+    user: SessionUserResource
+    signed_in_at: datetime = Field(
+        description="Time of the GitHub sign-in that created the session."
+    )
+    expires_at: datetime = Field(
+        description="Time after which the session ends. Use does not extend it."
+    )
+    grants: list[GrantResource]
+    csrf_token: str = Field(
+        description=(
+            "Send this value in the `X-CSRF-Token` header of each request that "
+            "changes state through the session, such as `DELETE /auth/session`."
+        )
+    )
+
+    @classmethod
+    def from_service(cls, description: SessionDescription, csrf_token: str) -> Self:
+        """Build a response from a session description and its CSRF value.
+
+        Args:
+            description: Current session returned by the application service.
+            csrf_token: CSRF value bound to the same session.
+
+        Returns:
+            The session represented as an API response model.
+        """
+        return cls(
+            user=SessionUserResource.model_validate(
+                description.user, from_attributes=True
+            ),
+            signed_in_at=description.signed_in_at,
+            expires_at=description.expires_at,
+            grants=[
+                GrantResource.model_validate(grant, from_attributes=True)
+                for grant in description.grants
+            ],
+            csrf_token=csrf_token,
+        )
+
+
 class QcReportRequest(BaseModel):
     """Choose the scope of a QC report."""
 
@@ -909,6 +976,10 @@ class QcFindingQuery(PageQuery):
         NonBlankString | None,
         Field(description="Only findings for this group's annotations."),
     ] = None
+    include_annotation: Annotated[
+        bool,
+        Field(description="Also return each finding's annotation as it was checked."),
+    ] = False
 
 
 class QcGroupCountsResource(BaseModel):
@@ -916,6 +987,9 @@ class QcGroupCountsResource(BaseModel):
 
     annotations_checked: int
     annotations_with_issues: int
+    by_issue_type: dict[str, int] = Field(
+        description="The number of the group's annotations with each issue type, by type."
+    )
 
 
 class QcOntologySnapshotResource(BaseModel):
@@ -987,6 +1061,12 @@ class QcReportResource(BaseModel):
         description="The number of annotations with each issue type, by type."
     )
     by_group: dict[str, QcGroupCountsResource]
+    findings_available: bool = Field(
+        description=(
+            "True when the report succeeded and no later report of its scope has "
+            "replaced its findings."
+        )
+    )
     reference_data: list[QcReferenceDataResource] = Field(
         description=(
             "Every set of reference data the report's batches used, in the order "
@@ -1022,9 +1102,11 @@ class QcReportResource(BaseModel):
                     group: {
                         "annotations_checked": counts.annotations_checked,
                         "annotations_with_issues": counts.annotations_with_issues,
+                        "by_issue_type": dict(counts.by_issue_type),
                     }
                     for group, counts in summary.by_group.items()
                 },
+                "findings_available": summary.findings_available,
                 "reference_data": (
                     []
                     if result is None
@@ -1046,6 +1128,29 @@ class QcFindingResource(BaseModel):
     annotation_version: int = Field(description="The version that was checked.")
     owning_group_id: str
     issues: list[ApiValidationIssue]
+    annotation: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The annotation as it was checked. It is returned only with "
+            "`include_annotation=true`. Its fields normally follow the Standard "
+            "Annotation schema, but may not when the finding has structural "
+            "issues. It is null when the annotation no longer exists."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _leave_out_an_unrequested_annotation(
+        self, handler: SerializerFunctionWrapHandler
+    ):
+        """Omit the `annotation` key unless the finding was built with one.
+
+        This method has no return annotation on purpose. An annotation would
+        replace the model's OpenAPI schema with a generic object.
+        """
+        data = handler(self)
+        if "annotation" not in self.model_fields_set:
+            data.pop("annotation", None)
+        return data
 
 
 class QcFindingPageResponse(PageResource[QcFindingResource]):
@@ -1063,6 +1168,17 @@ class QcFindingPageResponse(PageResource[QcFindingResource]):
                 issues=[
                     ApiValidationIssue.model_validate(issue) for issue in finding.issues
                 ],
+                **(
+                    {
+                        "annotation": (
+                            None
+                            if finding.annotation is None
+                            else dict(finding.annotation)
+                        )
+                    }
+                    if finding.annotation_loaded
+                    else {}
+                ),
             ),
         )
 
@@ -1276,3 +1392,37 @@ class JobPageResponse(PageResource[JobResource]):
             The public page of jobs.
         """
         return cls.from_result_page(result, JobResource.from_service)
+
+
+class QcIssueTypeQuery(BaseModel):
+    """Accept no query parameters when listing QC issue types."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class QcIssueTypeResource(BaseModel):
+    """Describe one issue type a QC report counts."""
+
+    issue_type: str
+    title: str
+    link: str | None = Field(
+        description="The GO Rule's go-site page, or null for other types."
+    )
+
+
+class QcIssueTypeListResponse(BaseModel):
+    """List every issue type a QC report counts, in catalog order."""
+
+    items: list[QcIssueTypeResource]
+
+    @classmethod
+    def from_service(cls, entries: tuple[IssueTypeEntry, ...]) -> Self:
+        """Build the response from the issue-type catalog."""
+        return cls(
+            items=[
+                QcIssueTypeResource(
+                    issue_type=entry.issue_type, title=entry.title, link=entry.link
+                )
+                for entry in entries
+            ]
+        )

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
-from uuid import UUID
 
 from standard_annotation_backend.domain.errors import (
     ForbiddenError,
@@ -47,6 +46,10 @@ class PermissionAction(StrEnum):
 class AuthorizationContext:
     """Describe the trusted authorization selected for an authenticated actor.
 
+    One context type serves requests (bearer token or browser session) and
+    system actors alike. Audit events record the actor and this authorization,
+    not the credential that was used.
+
     Attributes:
         actor_id: Stable identifier for the authenticated user.
         role: Kind of action the selected authorization permits.
@@ -58,19 +61,6 @@ class AuthorizationContext:
     role: AuthorizationRole
     scope: AuthorizationScope
     group_id: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class RequestContext(AuthorizationContext):
-    """Identify an authenticated user, selected authorization, and bearer token.
-
-    Attributes:
-        token_id: Stable identifier of the token used for this request.
-        token_name: Human-readable token name for attribution.
-    """
-
-    token_id: UUID
-    token_name: str
 
 
 @dataclass(frozen=True, slots=True)

@@ -10,9 +10,9 @@ from seeding import store_job
 from sqlalchemy.orm import Session, sessionmaker
 
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.jobs import (
     JobFilters,
@@ -26,10 +26,8 @@ from standard_annotation_backend.services.job_service import JobService
 BASE = datetime(2026, 12, 1, tzinfo=UTC)
 HOUR = timedelta(hours=1)
 
-ADMIN = RequestContext(
+ADMIN = AuthorizationContext(
     actor_id="admin",
-    token_id=UUID("00000000-0000-0000-0000-000000000801"),
-    token_name="Admin",
     role=AuthorizationRole.ADMIN,
     scope=AuthorizationScope.GLOBAL,
     group_id=None,

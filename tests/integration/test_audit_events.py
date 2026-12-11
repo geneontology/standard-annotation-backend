@@ -76,11 +76,6 @@ def test_direct_annotation_mutations_record_successful_audit_events(
     assert all(audit_event.actor_id == "api-test-user" for audit_event in events)
     assert all(audit_event.result == "success" for audit_event in events)
     assert all(audit_event.annotation_id == annotation_id for audit_event in events)
-    assert all(
-        audit_event.token_id == "00000000-0000-0000-0000-000000000501"
-        for audit_event in events
-    )
-    assert all(audit_event.token_name == "Integration tests" for audit_event in events)
     assert all(audit_event.selected_role == "admin" for audit_event in events)
     assert all(audit_event.selected_scope == "global" for audit_event in events)
     assert all(audit_event.selected_group_id is None for audit_event in events)

@@ -23,9 +23,9 @@ from standard_annotation_backend.persistence.models import (
     ApiTokenRecord,
     AuthorizationAssignmentRecord,
     AuthorizationRefreshRecord,
+    BrowserSessionRecord,
     SabeGroupRecord,
     SabeUserRecord,
-    TokenManagementSessionRecord,
 )
 
 
@@ -133,6 +133,13 @@ class AuthRepository:
         The caller validates source data before entering the transaction and owns
         the commit, including any audit event for this refresh.
 
+        Browser sessions of users who are no longer in the document are revoked in
+        the same transaction. So are the sessions of users who were inactive before
+        this refresh and are added back by it. That second step matters because a
+        sign-in can read a user as active, then store its session after a refresh
+        has removed the user and revoked their sessions. Together, the two steps
+        mean that a user who is added back never finds an earlier session working.
+
         GitHub logins are the identity keys supplied by the source document.
         Changing a login creates a new local user and deactivates the old one.
 
@@ -162,6 +169,8 @@ class AuthRepository:
         }
         retained: set[tuple[UUID, str, str, UUID | None]] = set()
         seen_users: set[UUID] = set()
+        # Users whose sessions end: those removed, and those added back.
+        ended_session_users: set[UUID] = set()
         now = datetime.now(UTC)
         for entry in users:
             login = entry.github_login.lower()
@@ -170,6 +179,8 @@ class AuthRepository:
                 owner = SabeUserRecord(github_login=login)
                 self.session.add(owner)
                 self.session.flush([owner])
+            elif not owner.is_active:
+                ended_session_users.add(owner.user_id)
             seen_users.add(owner.user_id)
             owner.display_name = entry.display_name
             owner.is_active = True
@@ -199,6 +210,16 @@ class AuthRepository:
             if owner.user_id not in seen_users:
                 owner.is_active = False
                 owner.updated_at = now
+                ended_session_users.add(owner.user_id)
+        if ended_session_users:
+            self.session.execute(
+                update(BrowserSessionRecord)
+                .where(
+                    BrowserSessionRecord.user_id.in_(ended_session_users),
+                    BrowserSessionRecord.revoked_at.is_(None),
+                )
+                .values(revoked_at=now)
+            )
         for key, assignment in active.items():
             if key not in retained:
                 assignment.is_active = False
@@ -449,15 +470,15 @@ class AuthRepository:
         return found is not None
 
     @_protect_credential_errors
-    def create_management_session(
+    def create_browser_session(
         self,
         *,
         user_id: UUID,
         digest: str,
         created_at: datetime,
         expires_at: datetime,
-    ) -> TokenManagementSessionRecord:
-        """Store a management session after the service validates its lifetime.
+    ) -> BrowserSessionRecord:
+        """Store a browser session after the service validates its lifetime.
 
         Args:
             user_id: Identifier of the session owner.
@@ -466,12 +487,12 @@ class AuthRepository:
             expires_at: Time after which the session cannot authenticate.
 
         Returns:
-            Newly stored management-session record.
+            Newly stored browser-session record.
 
         Raises:
             CredentialPersistenceError: If credential storage fails.
         """
-        record = TokenManagementSessionRecord(
+        record = BrowserSessionRecord(
             user_id=user_id, digest=digest, created_at=created_at, expires_at=expires_at
         )
         self.session.add(record)
@@ -479,10 +500,10 @@ class AuthRepository:
         return record
 
     @_protect_credential_errors
-    def get_active_management_session(
+    def get_active_browser_session(
         self, digest: str, *, now: datetime
-    ) -> TokenManagementSessionRecord | None:
-        """Find a usable management session belonging to an active user.
+    ) -> BrowserSessionRecord | None:
+        """Find a usable browser session belonging to an active user.
 
         Args:
             digest: SHA-256 digest of the presented session credential.
@@ -495,13 +516,34 @@ class AuthRepository:
             CredentialPersistenceError: If credential storage fails.
         """
         return self.session.scalar(
-            select(TokenManagementSessionRecord)
-            .join(TokenManagementSessionRecord.owner)
-            .options(joinedload(TokenManagementSessionRecord.owner))
+            select(BrowserSessionRecord)
+            .join(BrowserSessionRecord.owner)
+            .options(joinedload(BrowserSessionRecord.owner))
             .where(
-                TokenManagementSessionRecord.digest == digest,
-                TokenManagementSessionRecord.revoked_at.is_(None),
-                TokenManagementSessionRecord.expires_at > now,
+                BrowserSessionRecord.digest == digest,
+                BrowserSessionRecord.revoked_at.is_(None),
+                BrowserSessionRecord.expires_at > now,
                 SabeUserRecord.is_active,
             )
         )
+
+    @_protect_credential_errors
+    def revoke_browser_session(self, session_id: UUID, *, revoked_at: datetime) -> None:
+        """End a browser session, keeping the time of any earlier revocation.
+
+        Args:
+            session_id: Identifier of the session to revoke.
+            revoked_at: Revocation time to store when the session is still active.
+
+        Raises:
+            CredentialPersistenceError: If credential storage fails.
+        """
+        self.session.execute(
+            update(BrowserSessionRecord)
+            .where(
+                BrowserSessionRecord.session_id == session_id,
+                BrowserSessionRecord.revoked_at.is_(None),
+            )
+            .values(revoked_at=revoked_at)
+        )
+        self.session.flush()

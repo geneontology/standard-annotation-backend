@@ -6,18 +6,17 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from request_contexts import use_context
 from seeding import store_job
 from sqlalchemy.orm import Session, sessionmaker
 
-from standard_annotation_backend.api.dependencies import get_authenticated_context
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.jobs import JobStatus, JobType
 from standard_annotation_backend.domain.pagination import CursorKind, encode_cursor
-from standard_annotation_backend.main import app
 from standard_annotation_backend.persistence.unit_of_work import UnitOfWorkFactory
 
 PATH = "/admin/jobs"
@@ -32,11 +31,11 @@ DENIED = [
 ]
 
 
-def _context(role: AuthorizationRole, scope: AuthorizationScope) -> RequestContext:
-    return RequestContext(
+def _context(
+    role: AuthorizationRole, scope: AuthorizationScope
+) -> AuthorizationContext:
+    return AuthorizationContext(
         actor_id="someone",
-        token_id=UUID("00000000-0000-0000-0000-000000000777"),
-        token_name="Denied",
         role=role,
         scope=scope,
         group_id=None if scope is AuthorizationScope.GLOBAL else "MGI",
@@ -285,7 +284,7 @@ def test_only_global_admins_list_jobs(
     scope: AuthorizationScope,
 ) -> None:
     """Every caller other than a global admin gets 403."""
-    app.dependency_overrides[get_authenticated_context] = lambda: _context(role, scope)
+    use_context(_context(role, scope))
 
     response = integration_api_client.get(PATH)
 

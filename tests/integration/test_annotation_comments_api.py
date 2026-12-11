@@ -5,17 +5,16 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from request_contexts import use_context
 from sqlalchemy import event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from standard_annotation_backend.api.dependencies import get_authenticated_context
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.pagination import CursorKind, encode_cursor
-from standard_annotation_backend.main import app
 from standard_annotation_backend.persistence.models import (
     AnnotationCommentRecord,
     AuditEventRecord,
@@ -56,16 +55,14 @@ def _use_context(
     role: AuthorizationRole,
     scope: AuthorizationScope = AuthorizationScope.GLOBAL,
     group_id: str | None = None,
-) -> RequestContext:
-    context = RequestContext(
+) -> AuthorizationContext:
+    context = AuthorizationContext(
         actor_id=actor_id,
-        token_id=uuid4(),
-        token_name=f"{actor_id} token",
         role=role,
         scope=scope,
         group_id=group_id,
     )
-    app.dependency_overrides[get_authenticated_context] = lambda: context
+    use_context(context)
     return context
 
 
@@ -487,9 +484,9 @@ def test_comment_mutations_record_authenticated_audit_context(
     integration_api_client: TestClient,
     session_factory: sessionmaker[Session],
 ) -> None:
-    """Create, edit, and delete persist actor, token, and target attribution."""
+    """Create, edit, and delete persist actor, grant, and target attribution."""
     annotation = _create_annotation(integration_api_client)
-    context = _use_context(actor_id="commenter", role=AuthorizationRole.EDIT)
+    _use_context(actor_id="commenter", role=AuthorizationRole.EDIT)
     comment = _create_comment(integration_api_client, annotation["annotation_id"])
     path = (
         f"/annotations/{annotation['annotation_id']}/comments/{comment['comment_id']}"
@@ -515,8 +512,6 @@ def test_comment_mutations_record_authenticated_audit_context(
         "annotation_comment.deleted",
     ]
     assert all(event.actor_id == "commenter" for event in events)
-    assert all(event.token_id == str(context.token_id) for event in events)
-    assert all(event.token_name == "commenter token" for event in events)
     assert all(event.selected_role == "edit" for event in events)
     assert all(event.selected_scope == "global" for event in events)
     assert all(

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from standard_annotation_backend.domain.annotations import ChangeSource
 from standard_annotation_backend.domain.audit import AuditAction, AuditResult
-from standard_annotation_backend.domain.auth import RequestContext
+from standard_annotation_backend.domain.auth import AuthorizationContext
 from standard_annotation_backend.domain.snapshots import SnapshotKind
 from standard_annotation_backend.persistence.models import AuditEventRecord, JobRecord
 from standard_annotation_backend.persistence.repositories import AuditRepository
@@ -22,28 +22,24 @@ class _RequestIdentity(TypedDict):
     """Audit values identifying who made a request and with which authorization."""
 
     actor_id: str
-    token_id: str
-    token_name: str
     selected_role: str
     selected_scope: str
     selected_group_id: str | None
     result: AuditResult
 
 
-def _request_identity(context: RequestContext) -> _RequestIdentity:
-    """Return the audit values for a successful operation made with a bearer token.
+def _request_identity(context: AuthorizationContext) -> _RequestIdentity:
+    """Return the audit values for a successful operation made by an authenticated user.
 
     Args:
-        context: Authenticated actor, token identity, and selected authorization.
+        context: Authenticated actor and selected authorization.
 
     Returns:
-        Keyword values for `AuditRepository.record` naming the actor, the token
-        used, the selected authorization, and a successful result.
+        Keyword values for `AuditRepository.record` naming the actor, the selected
+        authorization, and a successful result.
     """
     return _RequestIdentity(
         actor_id=context.actor_id,
-        token_id=str(context.token_id),
-        token_name=context.token_name,
         selected_role=context.role.value,
         selected_scope=context.scope.value,
         selected_group_id=context.group_id,
@@ -65,7 +61,7 @@ class AuditService:
         self,
         *,
         action: AuditAction,
-        context: RequestContext,
+        context: AuthorizationContext,
         change_set_id: UUID,
         operation: str,
         annotation_id: UUID | None = None,
@@ -75,11 +71,11 @@ class AuditService:
 
         The repository shares the workflow transaction so audit and state changes
         commit together. The immutable request context identifies the user and
-        the bearer authorization used for this operation.
+        the authorization used for this operation.
 
         Args:
             action: Change-set operation that completed.
-            context: Authenticated user, token identity, and selected authorization.
+            context: Authenticated user and selected authorization.
             change_set_id: Change set affected by the operation.
             operation: Kind of annotation change proposed by the change set.
             annotation_id: Annotation affected or observed, when applicable.
@@ -102,7 +98,7 @@ class AuditService:
         self,
         *,
         action: AuditAction,
-        context: RequestContext,
+        context: AuthorizationContext,
         annotation_id: UUID,
         annotation_version: int,
     ) -> AuditEventRecord:
@@ -110,7 +106,7 @@ class AuditService:
 
         Args:
             action: Direct annotation operation that completed.
-            context: Authenticated actor, token identity, and selected authorization.
+            context: Authenticated actor and selected authorization.
             annotation_id: Annotation changed by the operation.
             annotation_version: Version produced by the operation.
 
@@ -129,7 +125,7 @@ class AuditService:
         self,
         *,
         action: AuditAction,
-        context: RequestContext,
+        context: AuthorizationContext,
         annotation_id: UUID,
         annotation_version: int,
         comment_id: UUID,
@@ -256,8 +252,7 @@ class AuditService:
     ) -> AuditEventRecord:
         """Record that a user created a bearer token.
 
-        The new token is the target of the event, so it is named in the details
-        rather than as the token used to make the request.
+        The new token is the target of the event, so it is named in the details.
 
         Args:
             user_id: User who created and owns the token.

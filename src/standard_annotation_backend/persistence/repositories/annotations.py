@@ -531,6 +531,38 @@ class AnnotationRepository:
             found.update({annotation_id: actor for annotation_id, actor in rows})
         return found
 
+    def version_data(
+        self, keys: Collection[tuple[UUID, int]]
+    ) -> dict[tuple[UUID, int], dict[str, object]]:
+        """Return the stored annotation data of each given version.
+
+        It reads all the versions in one query. A version that does not exist,
+        for example because its annotation was removed, is missing from the
+        result.
+
+        Args:
+            keys: Pairs of annotation ID and version number.
+
+        Returns:
+            The stored `annotation_data` of each version that exists, keyed by
+            its pair. The data is returned as stored, without validating it.
+        """
+        if not keys:
+            return {}
+        rows = self.session.execute(
+            select(
+                AnnotationVersionRecord.annotation_id,
+                AnnotationVersionRecord.version,
+                AnnotationVersionRecord.annotation_data,
+            ).where(
+                tuple_(
+                    AnnotationVersionRecord.annotation_id,
+                    AnnotationVersionRecord.version,
+                ).in_(list(keys))
+            )
+        )
+        return {(annotation_id, version): data for annotation_id, version, data in rows}
+
     def lock_for_create(self, annotation: Annotation) -> LockedCreate:
         """Take the locks a create needs and find the annotation's duplicates.
 

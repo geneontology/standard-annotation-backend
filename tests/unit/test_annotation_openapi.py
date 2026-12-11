@@ -69,6 +69,7 @@ def test_annotation_openapi_documents_routes_models_and_filters(
 
     collection_parameters = paths["/annotations"]["get"]["parameters"]
     assert {parameter["name"] for parameter in collection_parameters} == {
+        "SABE-Grant",
         "db_object_id",
         "negation",
         "relation",
@@ -85,7 +86,11 @@ def test_annotation_openapi_documents_routes_models_and_filters(
         "cursor",
         "include_total",
     }
-    assert all(parameter["in"] == "query" for parameter in collection_parameters)
+    assert all(
+        parameter["in"] == "query"
+        for parameter in collection_parameters
+        if parameter["name"] != "SABE-Grant"
+    )
     version_parameters = paths["/annotations/{annotation_id}/versions"]["get"][
         "parameters"
     ]
@@ -177,6 +182,7 @@ def test_annotation_openapi_lists_allowed_evidence_terms_and_relations(
             "get",
             _openapi_statuses(
                 status.HTTP_200_OK,
+                status.HTTP_400_BAD_REQUEST,
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
             ),
         ),
@@ -193,6 +199,7 @@ def test_annotation_openapi_lists_allowed_evidence_terms_and_relations(
             "get",
             _openapi_statuses(
                 status.HTTP_200_OK,
+                status.HTTP_400_BAD_REQUEST,
                 status.HTTP_404_NOT_FOUND,
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
             ),
@@ -224,6 +231,7 @@ def test_annotation_openapi_lists_allowed_evidence_terms_and_relations(
             "get",
             _openapi_statuses(
                 status.HTTP_200_OK,
+                status.HTTP_400_BAD_REQUEST,
                 status.HTTP_404_NOT_FOUND,
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
             ),
@@ -233,6 +241,7 @@ def test_annotation_openapi_lists_allowed_evidence_terms_and_relations(
             "get",
             _openapi_statuses(
                 status.HTTP_200_OK,
+                status.HTTP_400_BAD_REQUEST,
                 status.HTTP_404_NOT_FOUND,
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
             ),
@@ -249,7 +258,6 @@ def test_annotation_openapi_documents_applicable_typed_errors(
     schema = client.get("/openapi.json").json()
     responses = schema["paths"][path][method]["responses"]
     assert set(responses) == expected_statuses | {"401", "403", "500", "503"}
-    assert schema["paths"][path][method]["security"] == [{"Bearer": []}]
     assert (
         responses["401"]["headers"]["WWW-Authenticate"]["schema"]["const"] == "Bearer"
     )

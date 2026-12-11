@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import httpx2
 import pytest
+from browser_sign_in import sign_in
 from fastapi import status
 from fastapi.testclient import TestClient
 from refresh_helpers import apply_users_yaml
@@ -23,8 +24,8 @@ from standard_annotation_backend.persistence.models import (
     ApiTokenRecord,
     AuditEventRecord,
     AuthorizationAssignmentRecord,
+    BrowserSessionRecord,
     SabeGroupRecord,
-    TokenManagementSessionRecord,
 )
 from standard_annotation_backend.persistence.repositories.auth import (
     SyncAuthorization,
@@ -79,17 +80,10 @@ def user_assignments(unit_of_work_factory: UnitOfWorkFactory) -> dict[str, UUID]
 
 
 def _login(client: TestClient) -> None:
-    first = client.get("/auth/github/login", follow_redirects=False)
-    assert first.status_code == status.HTTP_302_FOUND
-    state = parse_qs(urlsplit(first.headers["location"]).query)["state"][0]
-    response = client.get(
-        "/auth/github/callback",
-        params={"code": "test-oauth-code", "state": state},
-        follow_redirects=False,
-    )
+    response = sign_in(client)
     assert response.status_code == status.HTTP_303_SEE_OTHER
     assert response.headers["location"] == "/token-management"
-    client.headers["X-CSRF-Token"] = client.cookies["sabe_token_management_csrf"]
+    client.headers["X-CSRF-Token"] = client.get("/auth/session").json()["csrf_token"]
 
 
 @pytest.fixture
@@ -123,58 +117,13 @@ def _create(
     return response.json()
 
 
-def test_callback_stores_digest_only_session_and_cookie_policy(
-    integration_api_client: TestClient,
-    github_http_responses: list[httpx2.Response | Exception],
-    user_assignments: dict[str, UUID],
-    session_factory: sessionmaker[Session],
-) -> None:
-    """OAuth sets a 15-minute HttpOnly management cookie and clears its state cookie."""
-    first = integration_api_client.get("/auth/github/login", follow_redirects=False)
-    state = parse_qs(urlsplit(first.headers["location"]).query)["state"][0]
-    response = integration_api_client.get(
-        "/auth/github/callback",
-        params={"code": "test-oauth-code", "state": state},
-        follow_redirects=False,
-    )
-    assert response.status_code == status.HTTP_303_SEE_OTHER
-    assert response.headers["location"] == "/token-management"
-    assert "sabe_token_management_csrf" in integration_api_client.cookies
-    raw = integration_api_client.cookies["sabe_token_management_session"]
-    assert raw.startswith("sabe_session_")
-    assert "sabe_oauth_state" not in integration_api_client.cookies
-    cookies = response.headers.get_list("set-cookie")
-    session_cookie = next(
-        cookie
-        for cookie in cookies
-        if cookie.startswith("sabe_token_management_session=")
-    )
-    assert "HttpOnly" in session_cookie and "SameSite=lax" in session_cookie
-    assert "Path=/" in session_cookie and "Max-Age=900" in session_cookie
-    assert "Secure" not in session_cookie
-    csrf_cookie = next(
-        cookie for cookie in cookies if cookie.startswith("sabe_token_management_csrf=")
-    )
-    assert "HttpOnly" not in csrf_cookie and "SameSite=strict" in csrf_cookie
-    assert "Path=/" in csrf_cookie and "Max-Age=900" in csrf_cookie
-    assert "Secure" not in csrf_cookie
-    assert response.headers["cache-control"] == "no-store"
-    assert response.headers["referrer-policy"] == "no-referrer"
-    with session_factory() as session:
-        record = session.scalars(select(TokenManagementSessionRecord)).one()
-        assert record.digest == hashlib.sha256(raw.encode()).hexdigest()
-        assert record.user_id == user_assignments["user_id"]
-        assert record.expires_at - record.created_at == timedelta(minutes=15)
-        assert session.scalar(select(func.count()).select_from(ApiTokenRecord)) == 0
-
-
 def test_state_changing_management_requests_require_matching_csrf_tokens(
     management_client: TestClient,
     user_assignments: dict[str, UUID],
     session_factory: sessionmaker[Session],
 ) -> None:
     """Creation and revocation reject absent or mismatched CSRF credentials."""
-    csrf_token = management_client.cookies["sabe_token_management_csrf"]
+    csrf_token = management_client.headers["X-CSRF-Token"]
     payload = {
         "name": "Notebook",
         "assignment_id": str(user_assignments["assignment_id"]),
@@ -199,22 +148,20 @@ def test_state_changing_management_requests_require_matching_csrf_tokens(
         assert response.json() == {
             "error": {
                 "code": "invalid_csrf_token",
-                "message": "Token-management request could not be verified",
+                "message": "Browser request could not be verified",
             }
         }
     with session_factory() as session:
         assert session.scalar(select(func.count()).select_from(ApiTokenRecord)) == 0
 
-    raw_session = management_client.cookies["sabe_token_management_session"]
-    management_client.cookies.set(
-        "sabe_token_management_session", "sabe_session_tampered"
-    )
+    raw_session = management_client.cookies["sabe_session"]
+    management_client.cookies.set("sabe_session", "sabe_session_tampered")
     session_mismatch = management_client.post(
         "/tokens", json=payload, headers={"X-CSRF-Token": csrf_token}
     )
     assert session_mismatch.status_code == status.HTTP_403_FORBIDDEN
     assert session_mismatch.json()["error"]["code"] == "invalid_csrf_token"
-    management_client.cookies.set("sabe_token_management_session", raw_session)
+    management_client.cookies.set("sabe_session", raw_session)
 
     created = management_client.post(
         "/tokens", json=payload, headers={"X-CSRF-Token": csrf_token}
@@ -297,11 +244,10 @@ def test_contexts_and_token_creation_are_owned_and_keep_secret_out_of_history(
     with unit_of_work_factory() as uow:
         assert uow.auth.get_active_token(digest, now=datetime.now(UTC)) is not None
         assert (
-            uow.auth.get_active_management_session(digest, now=datetime.now(UTC))
-            is None
+            uow.auth.get_active_browser_session(digest, now=datetime.now(UTC)) is None
         )
         session_digest = hashlib.sha256(
-            management_client.cookies["sabe_token_management_session"].encode()
+            management_client.cookies["sabe_session"].encode()
         ).hexdigest()
         assert uow.auth.get_active_token(session_digest, now=datetime.now(UTC)) is None
 
@@ -313,7 +259,7 @@ def test_api_accepts_timezone_aware_expiration_and_normalizes_utc(
 ) -> None:
     """Token creation accepts one aware timestamp and returns it normalized to UTC."""
     monkeypatch.setattr(
-        "standard_annotation_backend.services.token_service._utc_now",
+        "standard_annotation_backend.services.token_service.utc_now",
         lambda: datetime(2026, 9, 16, tzinfo=UTC),
     )
     result = _create(
@@ -345,7 +291,7 @@ def test_invalid_expiration_never_persists_token_or_audit(
 ) -> None:
     """Invalid expiration boundaries return a stable validation envelope before writes."""
     monkeypatch.setattr(
-        "standard_annotation_backend.services.token_service._utc_now",
+        "standard_annotation_backend.services.token_service.utc_now",
         lambda: datetime(2026, 9, 16, tzinfo=UTC),
     )
     response = management_client.post(
@@ -376,7 +322,7 @@ def test_out_of_range_expiration_reports_a_located_invalid_token_issue(
 ) -> None:
     """An expiration outside the allowed lifetime is reported at `expires_at`."""
     monkeypatch.setattr(
-        "standard_annotation_backend.services.token_service._utc_now",
+        "standard_annotation_backend.services.token_service.utc_now",
         lambda: datetime(2026, 9, 16, tzinfo=UTC),
     )
     response = management_client.post(
@@ -477,12 +423,10 @@ def test_management_requires_a_current_cookie_session(
         management_client.cookies.clear()
     elif session_state == "unknown":
         management_client.cookies.clear()
-        management_client.cookies.set(
-            "sabe_token_management_session", "sabe_session_unknown"
-        )
+        management_client.cookies.set("sabe_session", "sabe_session_unknown")
     else:
         with session_factory() as session:
-            record = session.scalars(select(TokenManagementSessionRecord)).one()
+            record = session.scalars(select(BrowserSessionRecord)).one()
             if session_state == "expired":
                 record.created_at = datetime.now(UTC) - timedelta(hours=1)
                 record.expires_at = datetime.now(UTC) - timedelta(minutes=1)
@@ -491,6 +435,23 @@ def test_management_requires_a_current_cookie_session(
             else:
                 record.owner.is_active = False
             session.commit()
+    for path in ("/tokens", "/tokens/contexts"):
+        response = management_client.get(path)
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        assert response.json()["error"]["code"] == "management_session_required"
+
+
+def test_token_management_requires_a_sign_in_within_15_minutes(
+    management_client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    """A session older than 15 minutes still reads its own description but cannot
+    manage tokens."""
+    with session_factory() as session:
+        record = session.scalars(select(BrowserSessionRecord)).one()
+        record.created_at = datetime.now(UTC) - timedelta(minutes=16)
+        session.commit()
+
+    assert management_client.get("/auth/session").status_code == status.HTTP_200_OK
     for path in ("/tokens", "/tokens/contexts"):
         response = management_client.get(path)
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
@@ -515,10 +476,7 @@ def test_unsynchronized_user_cannot_start_management_session(
     assert "sabe_oauth_state" not in integration_api_client.cookies
     with session_factory() as session:
         assert (
-            session.scalar(
-                select(func.count()).select_from(TokenManagementSessionRecord)
-            )
-            == 0
+            session.scalar(select(func.count()).select_from(BrowserSessionRecord)) == 0
         )
 
 
@@ -543,10 +501,7 @@ def test_users_yaml_login_can_start_management_without_a_numeric_id(
         assert owner is not None
     with session_factory() as session:
         assert (
-            session.scalar(
-                select(func.count()).select_from(TokenManagementSessionRecord)
-            )
-            == 1
+            session.scalar(select(func.count()).select_from(BrowserSessionRecord)) == 1
         )
         assert session.scalar(select(func.count()).select_from(ApiTokenRecord)) == 0
 
@@ -589,7 +544,7 @@ def test_changed_login_gets_new_identity_and_cannot_inherit_old_tokens(
         follow_redirects=False,
     )
     assert old.status_code == status.HTTP_403_FORBIDDEN
-    assert "sabe_token_management_session" not in integration_api_client.cookies
+    assert "sabe_session" not in integration_api_client.cookies
 
     profile = responses[1]
     assert isinstance(profile, httpx2.Response)
@@ -610,7 +565,7 @@ def test_changed_login_gets_new_identity_and_cannot_inherit_old_tokens(
         assert uow.auth.get_user_by_github_login("curator") is None
         renamed_id = renamed.user_id
     with session_factory() as session:
-        sessions = session.scalars(select(TokenManagementSessionRecord)).all()
+        sessions = session.scalars(select(BrowserSessionRecord)).all()
         assert len(sessions) == 2
         assert {item.user_id for item in sessions} == {original_id, renamed_id}
 
@@ -731,7 +686,7 @@ def test_persistence_failures_never_expose_credential_digests(
                         expires_at=now + timedelta(days=7),
                     )
                 else:
-                    uow.auth.create_management_session(
+                    uow.auth.create_browser_session(
                         user_id=user_assignments["user_id"],
                         digest=digest,
                         created_at=now,
@@ -747,10 +702,10 @@ def test_production_management_session_cookie_is_secure(
     github_http_responses: list[httpx2.Response | Exception],
     user_assignments: dict[str, UUID],
 ) -> None:
-    """Successful deployed callbacks issue Secure cookies with the same narrow lifetime."""
+    """Successful deployed callbacks issue and clear only Secure cookies."""
     # The fixture validates its registered development redirect URI at the HTTP
     # boundary; switch the cookie environment only after constructing that client.
-    from standard_annotation_backend.api.routes.tokens import get_github_oauth_client
+    from standard_annotation_backend.api.routes.sessions import get_github_oauth_client
     from standard_annotation_backend.auth.github_oauth import GitHubOAuthClient
 
     github = GitHubOAuthClient(app.state.settings)
@@ -779,9 +734,7 @@ def test_bearer_header_cannot_authenticate_token_management(
         "/tokens", headers={"Authorization": f"Bearer {created['token']}"}
     )
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
-    management_client.cookies.set(
-        "sabe_token_management_session", str(created["token"])
-    )
+    management_client.cookies.set("sabe_session", str(created["token"]))
     assert (
         management_client.get("/tokens/contexts").status_code
         == status.HTTP_401_UNAUTHORIZED
@@ -826,7 +779,7 @@ def test_creation_service_validates_names_without_an_http_boundary(
 ) -> None:
     """Non-HTTP callers cannot issue blank or overlong names through the service."""
     service = TokenService(unit_of_work_factory)
-    raw = management_client.cookies["sabe_token_management_session"]
+    raw = management_client.cookies["sabe_session"]
     with pytest.raises(InvalidTokenError) as raised:
         service.create_token(
             raw,
@@ -954,7 +907,7 @@ def test_callback_database_failures_clear_state_and_return_safe_error(
             session.execute(
                 text("""
                 CREATE CONSTRAINT TRIGGER task4_reject_management_commit
-                AFTER INSERT ON token_management_session
+                AFTER INSERT ON browser_session
                 DEFERRABLE INITIALLY DEFERRED
                 FOR EACH ROW EXECUTE FUNCTION task4_reject_management_commit()
             """)
@@ -976,7 +929,7 @@ def test_callback_database_failures_clear_state_and_return_safe_error(
         assert response.headers["cache-control"] == "no-store"
         assert response.headers["referrer-policy"] == "no-referrer"
         assert "sabe_oauth_state" not in integration_api_client.cookies
-        assert "sabe_token_management_session" not in integration_api_client.cookies
+        assert "sabe_session" not in integration_api_client.cookies
         assert state not in response.text
         assert "test-oauth-code" not in response.text
         assert "digest" not in response.text
@@ -989,17 +942,14 @@ def test_callback_database_failures_clear_state_and_return_safe_error(
             else:
                 session.execute(
                     text(
-                        "DROP TRIGGER task4_reject_management_commit ON token_management_session"
+                        "DROP TRIGGER task4_reject_management_commit ON browser_session"
                     )
                 )
                 session.execute(text("DROP FUNCTION task4_reject_management_commit()"))
             session.commit()
     with session_factory() as session:
         assert (
-            session.scalar(
-                select(func.count()).select_from(TokenManagementSessionRecord)
-            )
-            == 0
+            session.scalar(select(func.count()).select_from(BrowserSessionRecord)) == 0
         )
 
 
@@ -1028,5 +978,5 @@ def test_unexpected_callback_failure_also_clears_state_and_returns_safe_error(
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["referrer-policy"] == "no-referrer"
     assert "sabe_oauth_state" not in integration_api_client.cookies
-    assert "sabe_token_management_session" not in integration_api_client.cookies
+    assert "sabe_session" not in integration_api_client.cookies
     assert "test-client-secret" not in response.text and state not in response.text

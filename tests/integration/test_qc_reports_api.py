@@ -8,21 +8,25 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 from refresh_helpers import build_scan_runner
-from seeding import create_job, insert_annotation
+from request_contexts import use_context
+from seeding import create_job, insert_annotation, unvalidated_update
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from standard_annotation_backend.api.dependencies import get_authenticated_context
 from standard_annotation_backend.domain.annotations import Annotation
 from standard_annotation_backend.domain.auth import (
+    AuthorizationContext,
     AuthorizationRole,
     AuthorizationScope,
-    RequestContext,
 )
 from standard_annotation_backend.domain.jobs import JobStatus, JobType
 from standard_annotation_backend.domain.pagination import CursorKind, encode_cursor
-from standard_annotation_backend.main import app
-from standard_annotation_backend.persistence.models import JobRecord
+from standard_annotation_backend.domain.qc_reports import ISSUE_TYPES
+from standard_annotation_backend.persistence.models import (
+    AnnotationRecord,
+    AnnotationVersionRecord,
+    JobRecord,
+)
 from standard_annotation_backend.persistence.repositories import QcReportRepository
 from standard_annotation_backend.persistence.unit_of_work import UnitOfWorkFactory
 from standard_annotation_backend.services.job_service import Job
@@ -49,15 +53,13 @@ def _use(role: str, scope: str, *, actor: str = "someone", group: str = "MGI") -
 
     `integration_api_client` restores its own identity when the test ends.
     """
-    context = RequestContext(
+    context = AuthorizationContext(
         actor_id=actor,
-        token_id=uuid4(),
-        token_name="Test",
         role=AuthorizationRole(role),
         scope=AuthorizationScope(scope),
         group_id=None if scope == "global" else group,
     )
-    app.dependency_overrides[get_authenticated_context] = lambda: context
+    use_context(context)
 
 
 def _annotation(**changes: object) -> Annotation:
@@ -124,6 +126,55 @@ def completed_report(
     report_id = UUID(response.json()["job_id"])
     _run(unit_of_work_factory, database_engine, report_id)
     return report_id
+
+
+def test_the_summary_counts_issue_types_within_each_group(
+    integration_api_client: TestClient, completed_report: UUID
+) -> None:
+    """Each group's counts break down by issue type, limited to the reader's groups."""
+    everything = integration_api_client.get(f"{PATH}/{completed_report}").json()
+    _use("read", "group")
+    mine = integration_api_client.get(f"{PATH}/{completed_report}").json()
+
+    assert {g: c["by_issue_type"] for g, c in everything["by_group"].items()} == {
+        "MGI": {"unknown_entity": 2},
+        "RGD": {"unknown_entity": 1},
+    }
+    assert {g: c["by_issue_type"] for g, c in mine["by_group"].items()} == {
+        "MGI": {"unknown_entity": 2}
+    }
+
+
+def test_the_summary_says_whether_findings_are_still_kept(
+    integration_api_client: TestClient,
+    completed_report: UUID,
+    sent: list[UUID],
+    unit_of_work_factory: UnitOfWorkFactory,
+    database_engine: Engine,
+) -> None:
+    """Only the latest succeeded report of a scope keeps its findings."""
+    assert (
+        integration_api_client.get(f"{PATH}/{completed_report}").json()[
+            "findings_available"
+        ]
+        is True
+    )
+    newer = _start(integration_api_client, {})
+    assert (
+        integration_api_client.get(f"{PATH}/{newer}").json()["findings_available"]
+        is False
+    )
+    _run(unit_of_work_factory, database_engine, newer)
+    assert (
+        integration_api_client.get(f"{PATH}/{completed_report}").json()[
+            "findings_available"
+        ]
+        is False
+    )
+    assert (
+        integration_api_client.get(f"{PATH}/{newer}").json()["findings_available"]
+        is True
+    )
 
 
 def test_a_global_admin_starts_reports_that_join_the_queued_one(
@@ -195,8 +246,16 @@ def test_the_summary_reports_versions_and_counts_by_type_and_group(
     assert (body["annotations_checked"], body["annotations_with_issues"]) == (3, 3)
     assert body["by_issue_type"] == {"unknown_entity": 3}
     assert body["by_group"] == {
-        "MGI": {"annotations_checked": 2, "annotations_with_issues": 2},
-        "RGD": {"annotations_checked": 1, "annotations_with_issues": 1},
+        "MGI": {
+            "annotations_checked": 2,
+            "annotations_with_issues": 2,
+            "by_issue_type": {"unknown_entity": 2},
+        },
+        "RGD": {
+            "annotations_checked": 1,
+            "annotations_with_issues": 1,
+            "by_issue_type": {"unknown_entity": 1},
+        },
     }
     assert body["sabe_version"]
     assert body["schema_version"]
@@ -769,3 +828,128 @@ def test_a_joined_report_that_cannot_be_sent_stays_queued(
 
     assert again.json()["job_id"] == first.json()["job_id"]
     assert again.json()["status"] == "queued"
+
+
+def test_issue_types_are_listed_in_catalog_order_with_titles_and_links(
+    integration_api_client: TestClient,
+) -> None:
+    """Readers get every issue type's title, and GO Rules link to go-site."""
+    response = integration_api_client.get(f"{PATH}/issue-types")
+    assert response.status_code == status.HTTP_200_OK
+    items = response.json()["items"]
+    assert [item["issue_type"] for item in items] == [e.issue_type for e in ISSUE_TYPES]
+    by_type = {item["issue_type"]: item for item in items}
+    assert by_type["unknown_entity"] == {
+        "issue_type": "unknown_entity",
+        "title": "Subject is not an active entity",
+        "link": None,
+    }
+    assert by_type["gorule_0000008"]["link"] == (
+        "https://github.com/geneontology/go-site/blob/master/metadata/rules/gorule-0000008.md"
+    )
+
+
+def test_findings_include_the_annotation_as_it_was_checked(
+    integration_api_client: TestClient,
+    completed_report: UUID,
+    unit_of_work_factory: UnitOfWorkFactory,
+) -> None:
+    """An edit after the report does not change the annotation a finding shows."""
+    before = integration_api_client.get(
+        f"{PATH}/{completed_report}/findings", params={"include_annotation": "true"}
+    ).json()["items"][0]
+    with unit_of_work_factory() as uow:
+        # Make version 2 of the same annotation with a different reference.
+        uow.annotations.update(
+            unvalidated_update(
+                uow.annotations,
+                UUID(before["annotation_id"]),
+                _annotation(references=["PMID:99"]),
+                expected_version=1,
+            ),
+            actor_id="curator",
+        )
+        uow.commit()
+    after = integration_api_client.get(
+        f"{PATH}/{completed_report}/findings", params={"include_annotation": "true"}
+    ).json()["items"][0]
+    assert after["annotation_version"] == 1
+    assert after["annotation"] == before["annotation"]
+    assert after["annotation"]["db_object_id"] == "UniProtKB:NOPE"
+    assert "PMID:99" not in after["annotation"]["references"]
+
+
+def test_findings_show_null_for_an_annotation_that_no_longer_exists(
+    integration_api_client: TestClient,
+    completed_report: UUID,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """A finding whose annotation was removed, as a GPAD refresh removes it, has a null annotation."""
+    params = {"include_annotation": "true"}
+    items = integration_api_client.get(
+        f"{PATH}/{completed_report}/findings", params=params
+    ).json()["items"]
+    removed = items[0]["annotation_id"]
+    with session_factory.begin() as session:
+        record = session.get(AnnotationRecord, UUID(removed))
+        assert record is not None
+        session.delete(record)
+
+    after = {
+        item["annotation_id"]: item
+        for item in integration_api_client.get(
+            f"{PATH}/{completed_report}/findings", params=params
+        ).json()["items"]
+    }
+
+    assert len(after) == len(items)
+    assert "annotation" in after[removed]
+    assert after[removed]["annotation"] is None
+    assert after[removed]["issues"]
+    assert all(
+        item["annotation"] is not None for key, item in after.items() if key != removed
+    )
+
+
+def test_findings_return_stored_data_that_fails_the_schema(
+    integration_api_client: TestClient,
+    sent: list[UUID],
+    active_annotation_subjects: None,
+    unit_of_work_factory: UnitOfWorkFactory,
+    session_factory: sessionmaker[Session],
+    database_engine: Engine,
+) -> None:
+    """A structural finding still carries its stored annotation data."""
+    with session_factory.begin() as session:
+        broken = insert_annotation(session, _annotation()).annotation_id
+    with session_factory.begin() as session:
+        record = session.get(AnnotationRecord, broken)
+        version = session.get(AnnotationVersionRecord, (broken, 1))
+        assert record is not None
+        assert version is not None
+        record.annotation_data = {**record.annotation_data, "evidence_type": "nonsense"}
+        version.annotation_data = {
+            **version.annotation_data,
+            "evidence_type": "nonsense",
+        }
+    report_id = _start(integration_api_client, {})
+    _run(unit_of_work_factory, database_engine, report_id)
+
+    (item,) = integration_api_client.get(
+        f"{PATH}/{report_id}/findings", params={"include_annotation": "true"}
+    ).json()["items"]
+
+    assert item["annotation_id"] == str(broken)
+    assert item["annotation"]["evidence_type"] == "nonsense"
+
+
+def test_findings_leave_out_the_annotation_unless_asked(
+    integration_api_client: TestClient, completed_report: UUID
+) -> None:
+    """Without `include_annotation`, no finding has an `annotation` key."""
+    page = integration_api_client.get(
+        f"{PATH}/{completed_report}/findings", params={"include_total": "true"}
+    ).json()
+    assert page["items"] and all("annotation" not in item for item in page["items"])
+    assert page["total"] == 3
+    assert all(item["issues"] for item in page["items"])

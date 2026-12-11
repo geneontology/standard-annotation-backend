@@ -117,8 +117,7 @@ def test_job_read_documents_path_parameter_and_typed_errors(schema: dict) -> Non
 
     assert operation["tags"] == ["admin operations"]
     assert "200" in operation["responses"]
-    assert operation["security"] == [{"Bearer": []}]
-    [parameter] = operation["parameters"]
+    [parameter] = [p for p in operation["parameters"] if p["in"] == "path"]
     assert parameter["name"] == "job_id"
     assert parameter["schema"]["format"] == "uuid"
     for code in ("401", "403", "404", "500", "503"):
@@ -133,9 +132,7 @@ def test_job_read_documents_path_parameter_and_typed_errors(schema: dict) -> Non
 
 
 @pytest.mark.parametrize("path", REFRESH_PATHS)
-def test_refresh_operations_are_bearer_protected_with_typed_errors(
-    schema: dict, path: str
-) -> None:
+def test_refresh_operations_document_typed_errors(schema: dict, path: str) -> None:
     """Every documented failure uses the standard API error response."""
     operation = schema["paths"][path]["post"]
     expected = {"202", "401", "403", "500", "503"}
@@ -144,7 +141,6 @@ def test_refresh_operations_are_bearer_protected_with_typed_errors(
     if path.startswith("/admin/annotation-"):
         expected |= {"409", "422"}
 
-    assert operation["security"] == [{"Bearer": []}]
     assert set(operation["responses"]) == expected
     for code in sorted(expected - {"202"}):
         assert operation["responses"][code]["content"]["application/json"][
@@ -190,15 +186,23 @@ def test_job_list_documents_filters_paging_and_errors(schema: dict) -> None:
     operation = schema["paths"]["/admin/jobs"]["get"]
 
     assert operation["tags"] == ["admin operations"]
-    assert operation["security"] == [{"Bearer": []}]
     assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/JobPageResponse"
     }
-    assert set(operation["responses"]) == {"200", "401", "403", "422", "500", "503"}
+    assert set(operation["responses"]) == {
+        "200",
+        "400",
+        "401",
+        "403",
+        "422",
+        "500",
+        "503",
+    }
     assert "`unknown_query_parameter`" in operation["responses"]["422"]["description"]
     assert "`invalid_cursor`" in operation["responses"]["422"]["description"]
     parameters = {parameter["name"]: parameter for parameter in operation["parameters"]}
     assert set(parameters) == {
+        "SABE-Grant",
         "status",
         "job_type",
         "source_key",
