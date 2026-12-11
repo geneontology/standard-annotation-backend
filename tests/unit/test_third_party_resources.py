@@ -28,7 +28,33 @@ from standard_annotation_backend.api.third_party import (
 _SRI = re.compile(r"^sha256-[A-Za-z0-9+/]{43}=$")
 
 
-@pytest.mark.parametrize("path", ["/docs", "/qc-reports"])
+# Each QC report page declares the same modules. The paths include a malformed report
+# ID, whose page is served like any other.
+_QC_REPORT_PAGES = (
+    "/qc-reports",
+    "/qc-reports/1b2a2c7e-0000-0000-0000-000000000000",
+    "/qc-reports/not-a-uuid",
+    "/qc-reports/not-a-uuid/findings",
+)
+
+DECLARED: dict[str, tuple[tuple[CdnFile, ...], set[str], set[str]]] = {
+    "/docs": (
+        (SWAGGER_UI_STYLESHEET, SWAGGER_UI_BUNDLE),
+        {SWAGGER_UI.source},
+        {SWAGGER_UI.source},
+    ),
+    **{
+        path: (
+            (PREACT_MODULE, PREACT_HOOKS_MODULE, HTM_MODULE),
+            {PREACT.source, HTM.source},
+            set(),
+        )
+        for path in _QC_REPORT_PAGES
+    },
+}
+
+
+@pytest.mark.parametrize("path", DECLARED)
 def test_outside_code_is_allowed_by_policy_and_checked_by_hash(
     client: TestClient, path: str
 ) -> None:
@@ -51,20 +77,6 @@ def test_outside_code_is_allowed_by_policy_and_checked_by_hash(
     assert "unsafe-" not in policy
     assert "https://cdn.jsdelivr.net" not in policy.split()
     assert "https://cdn.jsdelivr.net/" not in policy.split()
-
-
-DECLARED: dict[str, tuple[tuple[CdnFile, ...], set[str], set[str]]] = {
-    "/docs": (
-        (SWAGGER_UI_STYLESHEET, SWAGGER_UI_BUNDLE),
-        {SWAGGER_UI.source},
-        {SWAGGER_UI.source},
-    ),
-    "/qc-reports": (
-        (PREACT_MODULE, PREACT_HOOKS_MODULE, HTM_MODULE),
-        {PREACT.source, HTM.source},
-        set(),
-    ),
-}
 
 
 @pytest.mark.parametrize("path", DECLARED)
@@ -97,9 +109,10 @@ def test_policies_allow_exactly_the_declared_packages_and_inline_scripts(
     }
 
 
-def test_the_qc_page_maps_preact_to_one_copy(client: TestClient) -> None:
+@pytest.mark.parametrize("path", _QC_REPORT_PAGES)
+def test_each_qc_page_maps_preact_to_one_copy(client: TestClient, path: str) -> None:
     """`preact/hooks` imports bare `preact`, which resolves to the page's own copy."""
-    page = client.get("/qc-reports")
+    page = client.get(path)
     [import_map] = inline_scripts(page.text)
     assert json.loads(import_map)["imports"] == {
         "preact": PREACT_MODULE.url,

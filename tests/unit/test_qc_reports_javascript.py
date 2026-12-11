@@ -1,12 +1,17 @@
-"""Execute deterministic QC reports page behavior with Node.js."""
+"""Execute deterministic QC report page behavior with Node.js."""
 
 import subprocess
 
 
 def test_qc_reports_javascript_behavior() -> None:
-    """The page's session and display rules behave as specified when executed."""
+    """The pages' session, URL, and display rules behave as specified when executed."""
     result = subprocess.run(
-        ["node", "--test", "tests/javascript/qc_reports_session.test.mjs"],
+        [
+            "node",
+            "--test",
+            "tests/javascript/qc_reports_session.test.mjs",
+            "tests/javascript/qc_reports_format.test.mjs",
+        ],
         check=False,
         capture_output=True,
         text=True,

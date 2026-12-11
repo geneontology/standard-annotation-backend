@@ -45,6 +45,7 @@ PROTECTED = [
     ("POST", f"/change-sets/{MISSING_ID}/accept"),
     ("POST", f"/change-sets/{MISSING_ID}/reject"),
     ("POST", "/admin/annotation-qc-reports"),
+    ("GET", "/reports/annotation-qc/issue-types"),
     ("GET", f"/reports/annotation-qc/{MISSING_ID}"),
 ]
 QUERY_CHECKED_READS = [
@@ -53,6 +54,7 @@ QUERY_CHECKED_READS = [
     f"/annotations/{MISSING_ID}/comments",
     "/admin/jobs",
     "/reports/annotation-qc",
+    "/reports/annotation-qc/issue-types",
     f"/reports/annotation-qc/{MISSING_ID}/findings",
 ]
 BODY_ROUTES = [

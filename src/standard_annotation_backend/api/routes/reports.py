@@ -19,6 +19,8 @@ from standard_annotation_backend.api.errors import (
 from standard_annotation_backend.api.models import (
     QcFindingPageResponse,
     QcFindingQuery,
+    QcIssueTypeListResponse,
+    QcIssueTypeQuery,
     QcReportListQuery,
     QcReportPageResponse,
     QcReportResource,
@@ -93,6 +95,32 @@ def list_qc_reports(
 
 
 @router.get(
+    "/annotation-qc/issue-types",
+    response_model=QcIssueTypeListResponse,
+    # Authenticate before checking query parameters, so a request without
+    # credentials always gets 401.
+    dependencies=[
+        Depends(get_reading_context),
+        Depends(only_query_parameters(QcIssueTypeQuery)),
+    ],
+    responses=error_responses(*READ_ERRORS, UnknownQueryParameterError),
+    summary="List QC issue types",
+    description=(
+        "List every issue type a QC report counts, in a stable order, with its "
+        "title. A GO Rule type also links to the rule's go-site page. Requires "
+        "the read role."
+    ),
+    response_description="Every issue type",
+)
+def list_qc_issue_types(
+    service: Annotated[QcReportService, Depends(get_qc_report_service)],
+    context: Annotated[AuthorizationContext, Depends(get_reading_context)],
+) -> QcIssueTypeListResponse:
+    """Return every issue type with its title and link."""
+    return QcIssueTypeListResponse.from_service(service.issue_types(context))
+
+
+@router.get(
     "/annotation-qc/{report_id}",
     response_model=QcReportResource,
     # Route-level entries replace the router's entries for the same status, so
@@ -143,7 +171,9 @@ def read_qc_report(
         "List the findings of a succeeded report, in annotation ID order, within "
         "the caller's ownership scope as in annotation search. Findings are kept "
         "only for the most recent succeeded report of each scope. To read the "
-        "next page, pass `next_cursor` back as `cursor`. Requires the read role."
+        "next page, pass `next_cursor` back as `cursor`. With "
+        "`include_annotation=true`, each finding also carries its annotation as "
+        "it was checked. Requires the read role."
     ),
     response_description="One page of findings",
 )
@@ -161,5 +191,6 @@ def list_qc_findings(
             issue_type=query.issue_type,
             owning_group_id=query.owning_group_id,
             page=query.to_page_request(),
+            include_annotation=query.include_annotation,
         )
     )

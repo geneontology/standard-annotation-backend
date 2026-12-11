@@ -8,7 +8,7 @@ Page constructors convert each item through its resource constructor.
 
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from fastapi import Body
@@ -18,7 +18,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     WithJsonSchema,
+    model_serializer,
 )
 
 from standard_annotation_backend.api.dependencies import (
@@ -974,6 +976,10 @@ class QcFindingQuery(PageQuery):
         NonBlankString | None,
         Field(description="Only findings for this group's annotations."),
     ] = None
+    include_annotation: Annotated[
+        bool,
+        Field(description="Also return each finding's annotation as it was checked."),
+    ] = False
 
 
 class QcGroupCountsResource(BaseModel):
@@ -981,6 +987,9 @@ class QcGroupCountsResource(BaseModel):
 
     annotations_checked: int
     annotations_with_issues: int
+    by_issue_type: dict[str, int] = Field(
+        description="The number of the group's annotations with each issue type, by type."
+    )
 
 
 class QcOntologySnapshotResource(BaseModel):
@@ -1052,6 +1061,12 @@ class QcReportResource(BaseModel):
         description="The number of annotations with each issue type, by type."
     )
     by_group: dict[str, QcGroupCountsResource]
+    findings_available: bool = Field(
+        description=(
+            "True when the report succeeded and no later report of its scope has "
+            "replaced its findings."
+        )
+    )
     reference_data: list[QcReferenceDataResource] = Field(
         description=(
             "Every set of reference data the report's batches used, in the order "
@@ -1087,9 +1102,11 @@ class QcReportResource(BaseModel):
                     group: {
                         "annotations_checked": counts.annotations_checked,
                         "annotations_with_issues": counts.annotations_with_issues,
+                        "by_issue_type": dict(counts.by_issue_type),
                     }
                     for group, counts in summary.by_group.items()
                 },
+                "findings_available": summary.findings_available,
                 "reference_data": (
                     []
                     if result is None
@@ -1111,6 +1128,29 @@ class QcFindingResource(BaseModel):
     annotation_version: int = Field(description="The version that was checked.")
     owning_group_id: str
     issues: list[ApiValidationIssue]
+    annotation: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The annotation as it was checked. It is returned only with "
+            "`include_annotation=true`. Its fields normally follow the Standard "
+            "Annotation schema, but may not when the finding has structural "
+            "issues. It is null when the annotation no longer exists."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _leave_out_an_unrequested_annotation(
+        self, handler: SerializerFunctionWrapHandler
+    ):
+        """Omit the `annotation` key unless the finding was built with one.
+
+        This method has no return annotation on purpose. An annotation would
+        replace the model's OpenAPI schema with a generic object.
+        """
+        data = handler(self)
+        if "annotation" not in self.model_fields_set:
+            data.pop("annotation", None)
+        return data
 
 
 class QcFindingPageResponse(PageResource[QcFindingResource]):
@@ -1128,6 +1168,17 @@ class QcFindingPageResponse(PageResource[QcFindingResource]):
                 issues=[
                     ApiValidationIssue.model_validate(issue) for issue in finding.issues
                 ],
+                **(
+                    {
+                        "annotation": (
+                            None
+                            if finding.annotation is None
+                            else dict(finding.annotation)
+                        )
+                    }
+                    if finding.annotation_loaded
+                    else {}
+                ),
             ),
         )
 
@@ -1341,3 +1392,37 @@ class JobPageResponse(PageResource[JobResource]):
             The public page of jobs.
         """
         return cls.from_result_page(result, JobResource.from_service)
+
+
+class QcIssueTypeQuery(BaseModel):
+    """Accept no query parameters when listing QC issue types."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class QcIssueTypeResource(BaseModel):
+    """Describe one issue type a QC report counts."""
+
+    issue_type: str
+    title: str
+    link: str | None = Field(
+        description="The GO Rule's go-site page, or null for other types."
+    )
+
+
+class QcIssueTypeListResponse(BaseModel):
+    """List every issue type a QC report counts, in catalog order."""
+
+    items: list[QcIssueTypeResource]
+
+    @classmethod
+    def from_service(cls, entries: tuple[IssueTypeEntry, ...]) -> Self:
+        """Build the response from the issue-type catalog."""
+        return cls(
+            items=[
+                QcIssueTypeResource(
+                    issue_type=entry.issue_type, title=entry.title, link=entry.link
+                )
+                for entry in entries
+            ]
+        )

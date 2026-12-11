@@ -194,12 +194,21 @@ lists its peers; reports do not group duplicates further.
   sees every report, and other readers see all-groups reports and their own group's.
   The list only narrows discovery: any report can be read by ID, with counts and
   findings limited as described next.
+  `GET /reports/annotation-qc/issue-types` lists every issue type with its title.
+  A GO Rule type also has a link to the rule on go-site. The list takes no query
+  parameters.
   `GET /reports/annotation-qc/{report_id}` returns the status, scope, timing, the
-  reference data versions used, and counts by issue type and by group.
+  reference data versions used, and counts by issue type and by group. Each group's
+  counts are also broken down by issue type. The summary says whether the report's
+  findings are still kept.
   `GET /reports/annotation-qc/{report_id}/findings` lists findings, filtered by
   `issue_type` and `owning_group_id`. Reading requires the read role. Counts cover the
   reader's group, or every group for global scope, and findings follow the reader's
   ownership scope, as in annotation search.
+  With `include_annotation=true`, each finding also has an `annotation` field. It holds
+  the annotation data of the version that was checked, so a later edit does not change
+  it. Its fields may not follow the schema when the finding has structural issues. It is
+  null when the annotation no longer exists. Without the flag, the field is absent.
 - **Retention.** Summaries and counts are kept permanently. Findings are kept only for
   the most recent completed report of each scope, so an older report's findings
   return `410 report_findings_expired`. The findings of a report that has not

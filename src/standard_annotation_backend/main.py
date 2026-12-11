@@ -82,7 +82,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="Standard Annotation Backend",
-    description="""[Token Management](/token-management) · [QC Reports](/qc-reports)""",
+    description="- [Token Management](/token-management)\n- [QC Reports](/qc-reports)",
     openapi_tags=[
         {
             "name": "annotations",
@@ -156,7 +156,7 @@ async def protect_browser_responses(
     The exception is not re-raised, so the server does not log it either.
 
     Browser responses are those for sign-in, the session route, token management,
-    the QC reports page, `/docs`, and static assets. They are not cacheable. They
+    the QC report pages, `/docs`, and static assets. They are not cacheable. They
     supply no referrer data and cannot be sniffed as another content type. Each
     carries a Content Security Policy. A page that computes its own policy keeps
     it, and every other response gets the default policy. OAuth callbacks also
@@ -193,7 +193,7 @@ async def protect_browser_responses(
         or path.startswith("/assets/")
         or path == "/docs"
         or path.startswith("/token-management")
-        or path == "/qc-reports"
+        or path.startswith("/qc-reports")
         or path == "/tokens"
         or path.startswith("/tokens/")
     ):

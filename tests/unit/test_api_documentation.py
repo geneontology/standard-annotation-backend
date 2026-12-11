@@ -17,6 +17,15 @@ def test_openapi_displays_installed_application_version(client: TestClient) -> N
     )
 
 
+def test_openapi_description_links_the_browser_pages(client: TestClient) -> None:
+    """The API description links the token and QC report pages as plain links."""
+    description = client.get("/openapi.json").json()["info"]["description"]
+
+    assert "(/token-management)" in description
+    assert "(/qc-reports)" in description
+    assert "·" not in description
+
+
 def test_swagger_ui_remains_available(client: TestClient) -> None:
     """The application continues to expose its supported Swagger interface."""
     response = client.get("/docs")

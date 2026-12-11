@@ -11,7 +11,7 @@ every set of versions its batches used.
 """
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from uuid import UUID
 
 from standard_annotation_backend.domain.auth import (
@@ -28,8 +28,10 @@ from standard_annotation_backend.domain.jobs import (
 from standard_annotation_backend.domain.ontology import OntologyCatalog
 from standard_annotation_backend.domain.pagination import CursorKind, PageRequest
 from standard_annotation_backend.domain.qc_reports import (
+    ISSUE_TYPES,
     STORED_QC_REPORT_RESULT,
     STORED_VALIDATION_ISSUE,
+    IssueTypeEntry,
     QcFinding,
     QcGroupCounts,
     QcReportFindingsExpiredError,
@@ -216,7 +218,10 @@ class QcReportSummary:
             visible groups.
         by_issue_type: The number of visible annotations with each issue type,
             keyed by issue type value.
-        by_group: The counts of each visible group.
+        by_group: The counts of each visible group, including each group's
+            counts by issue type.
+        findings_available: Whether the report succeeded and no later report of
+            its scope has replaced its findings.
         result: The stored result once the report has succeeded, otherwise
             `None`.
     """
@@ -227,6 +232,7 @@ class QcReportSummary:
     annotations_with_issues: int
     by_issue_type: dict[str, int] = field(default_factory=dict)
     by_group: dict[str, QcGroupCounts] = field(default_factory=dict)
+    findings_available: bool = False
     result: QcReportResult | None = None
 
 
@@ -296,6 +302,16 @@ class QcReportService:
                 kind=CursorKind.QC_REPORTS,
             )
 
+    def issue_types(self, context: AuthorizationContext) -> tuple[IssueTypeEntry, ...]:
+        """Return every issue type a report counts, in catalog order.
+
+        Raises:
+            PermissionDeniedError: If the caller's authorization cannot read
+                reports.
+        """
+        authorize_role(context, PermissionAction.QC_REPORT_READ)
+        return ISSUE_TYPES
+
     def summary(
         self, context: AuthorizationContext, report_id: UUID
     ) -> QcReportSummary:
@@ -312,6 +328,17 @@ class QcReportService:
             job = _report(unit_of_work, report_id)
             groups = unit_of_work.qc_reports.group_counts(report_id, group)
             issues = unit_of_work.qc_reports.issue_counts(report_id, group)
+            group_issues = unit_of_work.qc_reports.issue_counts_by_group(
+                report_id, group
+            )
+            findings_available = (
+                job.status is JobStatus.SUCCEEDED
+                and report_id not in unit_of_work.qc_reports.superseded([report_id])
+            )
+        groups = {
+            key: replace(counts, by_issue_type=group_issues.get(key, {}))
+            for key, counts in groups.items()
+        }
         return QcReportSummary(
             job=job,
             owning_group_id=scan_groups(job.parameters),
@@ -323,6 +350,7 @@ class QcReportService:
             ),
             by_issue_type=issues,
             by_group=groups,
+            findings_available=findings_available,
             result=(
                 STORED_QC_REPORT_RESULT.load(job.result)
                 if job.status is JobStatus.SUCCEEDED and job.result is not None
@@ -338,6 +366,7 @@ class QcReportService:
         issue_type: str | None,
         owning_group_id: str | None,
         page: PageRequest,
+        include_annotation: bool = False,
     ) -> ResultPage[QcFinding]:
         """Return one page of a report's findings within the caller's ownership scope.
 
@@ -353,6 +382,10 @@ class QcReportService:
             owning_group_id: Only this group's findings, if given.
             page: The page size, the cursor to continue from, and whether to
                 count every finding.
+            include_annotation: Whether to also return each finding's
+                annotation as it was checked, which is the stored data of the
+                checked version. It is `None` when that version no longer
+                exists.
 
         Raises:
             InvalidCursorError: If the cursor is not one this list returned.
@@ -400,11 +433,29 @@ class QcReportService:
                 return ResultPage.empty(
                     limit=page.limit, include_total=page.include_total
                 )
-            return ResultPage.from_page(
+            result = ResultPage.from_page(
                 records,
                 _finding,
                 limit=page.limit,
                 kind=CursorKind.QC_FINDINGS,
+            )
+            if not include_annotation:
+                return result
+            data = unit_of_work.annotations.version_data(
+                [(item.annotation_id, item.annotation_version) for item in result.items]
+            )
+            return replace(
+                result,
+                items=tuple(
+                    replace(
+                        item,
+                        annotation=data.get(
+                            (item.annotation_id, item.annotation_version)
+                        ),
+                        annotation_loaded=True,
+                    )
+                    for item in result.items
+                ),
             )
 
 

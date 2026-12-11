@@ -1,15 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  apiHeaders, errorMessage, grantLabel, initialGrant, reportScope, responseOutcome,
+  apiHeaders, errorMessage, grantLabel, initialGrant, reportScope, responseOutcome, signInUrl,
 } from "../../src/standard_annotation_backend/static/qc-reports/session.mjs";
 
 const mgi = {grant_id: "g-1", role: "read", scope: "group", group_id: "MGI"};
 const all = {grant_id: "g-2", role: "admin", scope: "global", group_id: null};
 
-test("grants are labeled like token contexts", () => {
-  assert.equal(grantLabel(mgi), "Read · Group · MGI");
-  assert.equal(grantLabel(all), "Admin · Global");
+test("grants are labeled in plain words", () => {
+  assert.equal(grantLabel({role: "admin", scope: "global", group_id: null}), "Admin access to all groups");
+  assert.equal(grantLabel({role: "read", scope: "group", group_id: "http://zfin.org"}),
+               "Read access to http://zfin.org");
+  assert.equal(grantLabel({role: "edit", scope: "self", group_id: "http://zfin.org"}),
+               "Edit access to your own annotations in http://zfin.org");
+});
+
+test("signing in returns to the same page, with its query", () => {
+  assert.equal(signInUrl("/qc-reports"), "/auth/github/login?next=%2Fqc-reports");
+  assert.equal(
+    signInUrl("/qc-reports/r1/findings?issue_type=unknown_entity&group=http://zfin.org"),
+    "/auth/github/login?next=%2Fqc-reports%2Fr1%2Ffindings%3Fissue_type%3Dunknown_entity"
+      + "%26group%3Dhttp%3A%2F%2Fzfin.org",
+  );
 });
 
 test("one grant is chosen without memory; otherwise only a remembered, offered grant", () => {

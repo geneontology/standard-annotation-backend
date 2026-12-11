@@ -331,11 +331,33 @@ class QcReportRepository:
         totals: Counter[str] = Counter()
         for issue_type, count in self.session.execute(statement):
             totals[issue_type] += count
-        catalog = [
-            entry.issue_type for entry in ISSUE_TYPES if entry.issue_type in totals
-        ]
-        others = sorted(set(totals) - set(catalog))
-        return {issue_type: totals[issue_type] for issue_type in catalog + others}
+        return _in_catalog_order(totals)
+
+    def issue_counts_by_group(
+        self, job_id: UUID, owning_group_id: str | None
+    ) -> dict[str, dict[str, int]]:
+        """Return, for each group, the number of its annotations with each issue type.
+
+        Groups are ordered by group key. Each group's issue types are in the order
+        `issue_counts` uses. A group with no issues is absent.
+
+        Args:
+            job_id: The report's job ID.
+            owning_group_id: Only this group's annotations, if given.
+        """
+        statement = select(
+            QcReportIssueCountRecord.owning_group_id,
+            QcReportIssueCountRecord.issue_type,
+            QcReportIssueCountRecord.annotation_count,
+        ).where(QcReportIssueCountRecord.job_id == job_id)
+        if owning_group_id is not None:
+            statement = statement.where(
+                QcReportIssueCountRecord.owning_group_id == owning_group_id
+            )
+        totals: dict[str, Counter[str]] = {}
+        for group, issue_type, count in self.session.execute(statement):
+            totals.setdefault(group, Counter())[issue_type] += count
+        return {group: _in_catalog_order(totals[group]) for group in sorted(totals)}
 
     def findings_page(
         self,
@@ -383,3 +405,10 @@ class QcReportRepository:
             limit=limit,
             include_total=include_total,
         )
+
+
+def _in_catalog_order(totals: Mapping[str, int]) -> dict[str, int]:
+    """Order issue-type counts: catalog types in catalog order, then others by name."""
+    catalog = [entry.issue_type for entry in ISSUE_TYPES if entry.issue_type in totals]
+    others = sorted(set(totals) - set(catalog))
+    return {issue_type: totals[issue_type] for issue_type in catalog + others}
