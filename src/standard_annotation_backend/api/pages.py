@@ -15,7 +15,12 @@ from dataclasses import dataclass, field
 from importlib.resources import files
 from string import Template
 
-from standard_annotation_backend.api.third_party import CdnFile
+from standard_annotation_backend.api.third_party import (
+    HTM_MODULE,
+    PREACT_HOOKS_MODULE,
+    PREACT_MODULE,
+    CdnFile,
+)
 
 DEFAULT_CONTENT_SECURITY_POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self'; "
@@ -39,6 +44,17 @@ class PageAssets:
     scripts: tuple[CdnFile, ...] = ()
     modules: Mapping[str, CdnFile] = field(default_factory=dict)
     extra_sources: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+
+# SABE's own pages are written with Preact and htm, and every one of them loads the same
+# pinned packages through its import map.
+PREACT_PAGE_ASSETS = PageAssets(
+    modules={
+        "preact": PREACT_MODULE,
+        "preact/hooks": PREACT_HOOKS_MODULE,
+        "htm": HTM_MODULE,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)

@@ -82,3 +82,22 @@ def require_session_csrf(request: Request) -> None:
     # Compare bytes: `compare_digest` rejects str values with non-ASCII characters.
     if not compare_digest(header_value.encode(), expected.encode()):
         raise CsrfValidationError
+
+
+def require_csrf_if_session_cookie(request: Request) -> None:
+    """Require the CSRF value only when the request carries a session cookie.
+
+    Sign-out uses this check. A request with no session cookie has no session to
+    protect, so it passes. A request with the cookie must still send the session's
+    CSRF value, even when that session has already ended.
+
+    Args:
+        request: Request that ends a browser session.
+
+    Raises:
+        CsrfValidationError: If the request has a session cookie and its header does
+            not hold the session's CSRF value.
+    """
+    if not request.cookies.get(SESSION_COOKIE):
+        return
+    require_session_csrf(request)

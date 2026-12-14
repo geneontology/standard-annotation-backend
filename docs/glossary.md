@@ -78,8 +78,8 @@ annotation's duplicate peers are the other annotations it duplicates. See
 
 ## Reference data
 
-**Reference data.** The external data SABE loads and checks annotations against:
-authorization (users and grants), rule data, ontologies, and entity catalogs.
+**Reference data.** The external data SABE loads and checks annotations against. It
+covers users and their authorizations, rule data, ontologies, and entity catalogs.
 
 **Refresh kind.** One of the five kinds of data SABE refreshes from configured
 sources: `authorization`, `rules`, `ontology`, `entity`, and `annotation` (GPAD). See
@@ -232,19 +232,26 @@ falls under.
 `group` (annotations of one owning group), or `global` (every annotation). See
 [Authorization Model](../ARCHITECTURE.md#authorization-model).
 
-**Grant.** One role and scope assigned to a user, for `self` and `group` scopes in a
-named group. Grants come from go-site `users.yaml` through authorization refreshes.
+**Authorization.** One role and scope assigned to a user. An authorization with the
+`self` or `group` scope also names a group. Authorizations come from the
+`authorizations` entries in go-site `users.yaml` through authorization refreshes. The
+session API calls an authorization a grant. That name appears in `SABE-Grant`,
+`grants`, and `grant_id`. The token API calls an authorization's ID `assignment_id`.
+See [Authorization Model](../ARCHITECTURE.md#authorization-model).
+
+**Grant.** The session API's name for an [authorization](#access).
 
 **Bearer token.** The credential programmatic clients send with API requests. Every
-write needs one. A user creates named, expiring tokens in the token management interface
-after signing in with GitHub. Each token is bound to one of the user's grants. A token
-bound to a `self` or `group` grant is restricted to that grant's group. That group is
-also the default owning group of the annotations the token creates. See
-[Bearer Token Context](../ARCHITECTURE.md#bearer-token-context).
+write needs one. A user creates named, expiring tokens on the API tokens page after
+signing in with GitHub. Each token is bound to one of the user's authorizations.
+A token bound to a `self` or `group` authorization is restricted to that
+authorization's group. That group is also the default owning group of the annotations
+the token creates. See [Bearer Token Context](../ARCHITECTURE.md#bearer-token-context).
 
 **Browser session.** What a browser holds for 24 hours after its user signs in with
-GitHub. It reads the API under one of the user's grants, named by the `SABE-Grant`
-header. It cannot write. See [API Authentication](../ARCHITECTURE.md#api-authentication).
+GitHub. It reads the API under one of the user's authorizations, named by the
+`SABE-Grant` header. It cannot write. See
+[API Authentication](../ARCHITECTURE.md#api-authentication).
 
 **Actor.** The identity recorded as having performed an action: a user, or a process
 such as `scheduler` or `cli`.

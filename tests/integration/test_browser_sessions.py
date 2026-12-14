@@ -339,6 +339,16 @@ def test_sign_out_requires_the_csrf_value_and_ends_the_session(
     )
 
 
+def test_sign_out_without_a_session_cookie_succeeds(
+    integration_api_client: TestClient,
+) -> None:
+    """A browser whose session cookie is already gone can still sign out."""
+    response = integration_api_client.delete("/auth/session")
+
+    assert response.status_code == status.HTTP_204_NO_CONTENT
+    assert "sabe_session" not in integration_api_client.cookies
+
+
 @pytest.mark.parametrize("state", ["expired", "revoked"])
 def test_sign_out_of_an_ended_session_clears_its_cookie(
     integration_api_client: TestClient,
@@ -347,8 +357,8 @@ def test_sign_out_of_an_ended_session_clears_its_cookie(
     session_factory: sessionmaker[Session],
     state: str,
 ) -> None:
-    """Signing out a session that already ended still needs its CSRF value, then
-    succeeds and clears the cookie.
+    """A request that still carries the cookie of an ended session needs the CSRF
+    value. Once it has it, signing out succeeds and clears the cookie.
     """
     sign_in(integration_api_client)
     csrf = integration_api_client.get("/auth/session").json()["csrf_token"]

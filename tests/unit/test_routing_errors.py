@@ -41,7 +41,7 @@ def test_allow_lists_methods_of_every_route_serving_the_path() -> None:
 
 def test_static_asset_method_errors_never_send_an_empty_allow_header() -> None:
     """A method error from the static files keeps the envelope and no empty `Allow`."""
-    response = TestClient(app).put("/assets/token-management.js")
+    response = TestClient(app).put("/assets/favicon.svg")
 
     assert response.status_code == status.HTTP_405_METHOD_NOT_ALLOWED
     assert response.json()["error"]["code"] == "method_not_allowed"

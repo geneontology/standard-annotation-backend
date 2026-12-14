@@ -244,9 +244,9 @@ Some pieces need others to exist first, so the order of these steps matters.
    name, which `just output` shows. Until that record exists, requests to the name get
    an error page from Cloudflare. Cloudflare issues its own certificate for the name
    within a few minutes of the record being added.
-8. Sign in at `/token-management` and create a token with the `admin/global` role. Use
-   it to load reference data through the admin API. You can also let the scheduler load
-   it overnight.
+8. Sign in at `/token-management` and create a token with the authorization "Admin
+   access to all groups". Use it to load reference data through the admin API. You can
+   also let the scheduler load it overnight.
 9. Create the `sabe_reader` login for browsing the database, as described in [Creating
    the read-only login](#creating-the-read-only-login). The login lives in the database,
    so it has to be created again whenever the database is rebuilt.

@@ -1,8 +1,9 @@
 // The findings page of one QC report: one table row per annotation with issues,
-// showing the annotation as it was checked beside its issues. A plain form filters the
+// showing the annotation ID, then its issues, then the annotation as it was checked. A plain form filters the
 // findings by issue type and group, and links page through them.
 
-import {html, mountPage, useJson} from "./page.mjs";
+import {formatTime} from "../common/format.mjs";
+import {html, mountPage, useJson} from "../common/page.mjs";
 import {
   annotationCells,
   filtersPhrase,
@@ -10,7 +11,7 @@ import {
   findingsErrorText,
   findingsFilters,
   findingsPaging,
-  formatTime,
+  findingsTotal,
   goRuleId,
   groupChoices,
   isReportId,
@@ -27,18 +28,18 @@ const filters = findingsFilters(location.search);
 
 const SELF_SCOPE_NOTE = "These findings cover only annotations you created.";
 
-// The columns `annotationCells` fills, in order. Cells that hold one value don't wrap,
-// so identifiers stay on one line.
-const ANNOTATION_COLUMNS = [
-  {heading: "Subject", wraps: false},
-  {heading: "Relation", wraps: false},
-  {heading: "Term", wraps: false},
-  {heading: "Evidence", wraps: false},
-  {heading: "References", wraps: true},
-  {heading: "With/from", wraps: true},
-  {heading: "Extensions", wraps: true},
-  {heading: "Date", wraps: false},
-  {heading: "Assigned by", wraps: false},
+// The columns `annotationCells` fills, in order. They follow the annotation ID and
+// Issues columns, so that the issues are visible without scrolling sideways.
+const ANNOTATION_HEADINGS = [
+  "Subject",
+  "Relation",
+  "Term",
+  "Evidence",
+  "References",
+  "With/from",
+  "Extensions",
+  "Date",
+  "Assigned by",
 ];
 
 function FilterForm({issueTypes, groups}) {
@@ -72,20 +73,26 @@ function FilterForm({issueTypes, groups}) {
     </form>`;
 }
 
+/** Show one cell of an annotation. A list shows each value on its own line. */
+function AnnotationCell({value}) {
+  if (Array.isArray(value)) {
+    return html`
+      <td>
+        <ul class="values">
+          ${value.map((entry, index) => html`
+            <li key=${index} class="nowrap">${entry}</li>`)}
+        </ul>
+      </td>`;
+  }
+  return html`
+    <td class="nowrap">${value}</td>`;
+}
+
 function FindingRow({finding, titles}) {
   const cells = annotationCells(finding.annotation);
   return html`
     <tr>
       <th scope="row" class="nowrap">${finding.annotation_id}</th>
-      ${cells === null
-          ? html`
-            <td colspan=${ANNOTATION_COLUMNS.length}>
-              This annotation no longer exists.
-            </td>`
-          : cells.map((text, index) => html`
-            <td class=${ANNOTATION_COLUMNS[index].wraps ? null : "nowrap"}>
-              ${text}
-            </td>`)}
       <td class="issues">
         <ul>
           ${finding.issues.map((issue, index) => html`
@@ -93,6 +100,13 @@ function FindingRow({finding, titles}) {
           )}
         </ul>
       </td>
+      ${cells === null
+          ? html`
+            <td colspan=${ANNOTATION_HEADINGS.length}>
+              This annotation no longer exists.
+            </td>`
+          : cells.map((value, index) => html`
+            <${AnnotationCell} key=${index} value=${value}/>`)}
     </tr>`;
 }
 
@@ -103,9 +117,10 @@ function FindingTable({findings, titles}) {
         <thead>
         <tr>
           <th scope="col">Annotation ID</th>
-          ${ANNOTATION_COLUMNS.map((column) => html`
-            <th scope="col" key=${column.heading}>${column.heading}</th>`)}
           <th scope="col">Issues</th>
+          ${ANNOTATION_HEADINGS.map((heading) => html`
+            <th scope="col" key=${heading}>${heading}</th>`
+          )}
         </tr>
         </thead>
         <tbody>
@@ -134,15 +149,14 @@ function Paging({page}) {
     </p>`;
 }
 
-function Findings({grant, grantId, onSignedOut, onGrantRejected}) {
+function Findings({grant, grantId, onOutcome}) {
   const result = useJson(
     [
       `/reports/annotation-qc/${encodeURIComponent(reportId)}`,
       "/reports/annotation-qc/issue-types",
       findingsApiPath(reportId, filters),
     ],
-    grantId,
-    {onSignedOut, onGrantRejected},
+    {grantId, onOutcome},
   );
 
   if (result.state === "loading") {
@@ -166,6 +180,7 @@ function Findings({grant, grantId, onSignedOut, onGrantRejected}) {
   const issueTypeTitle = filters.issueType === null
     ? null
     : (titles.get(filters.issueType) ?? filters.issueType);
+  const total = findingsTotal(page.total);
   return html`
     <p>
       These are the findings of the${" "}
@@ -178,6 +193,7 @@ function Findings({grant, grantId, onSignedOut, onGrantRejected}) {
         issueTypes=${issueTypeChoices(issueTypeList.items, summary.by_issue_type, filters.issueType)}
         groups=${groupChoices(summary.by_group, filters.group)}
     />
+    ${total && html`<p><b>${total.count}</b> ${total.words}</p>`}
     ${page.items.length > 0
         ? html`
           <${FindingTable} findings=${page.items} titles=${titles}/>`
@@ -189,4 +205,7 @@ function NoReport() {
   return html`<p class="error" role="alert">${noReportSentence(reportId)}</p>`;
 }
 
-mountPage(isReportId(reportId) ? Findings : NoReport, {title: "Findings"});
+mountPage(isReportId(reportId) ? Findings : NoReport, {
+  title: "Findings",
+  grantChoice: true
+});
