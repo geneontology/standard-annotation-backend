@@ -10,28 +10,18 @@ page, not a JSON error document.
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
-from standard_annotation_backend.api.pages import PageAssets, RenderedPage, render_page
-from standard_annotation_backend.api.third_party import (
-    HTM_MODULE,
-    PREACT_HOOKS_MODULE,
-    PREACT_MODULE,
+from standard_annotation_backend.api.pages import (
+    PREACT_PAGE_ASSETS,
+    RenderedPage,
+    render_page,
 )
 
 router = APIRouter(include_in_schema=False)
 
-# Every page loads the same pinned Preact and htm packages through its import map.
-_ASSETS = PageAssets(
-    modules={
-        "preact": PREACT_MODULE,
-        "preact/hooks": PREACT_HOOKS_MODULE,
-        "htm": HTM_MODULE,
-    }
-)
-
 # The pages are static, so each is rendered once.
-_LIST_PAGE = render_page("qc_reports.html", _ASSETS)
-_REPORT_PAGE = render_page("qc_report.html", _ASSETS)
-_FINDINGS_PAGE = render_page("qc_report_findings.html", _ASSETS)
+_LIST_PAGE = render_page("qc_reports.html", PREACT_PAGE_ASSETS)
+_REPORT_PAGE = render_page("qc_report.html", PREACT_PAGE_ASSETS)
+_FINDINGS_PAGE = render_page("qc_report_findings.html", PREACT_PAGE_ASSETS)
 
 
 def _page_response(page: RenderedPage) -> HTMLResponse:
@@ -41,7 +31,7 @@ def _page_response(page: RenderedPage) -> HTMLResponse:
 
 @router.get("/qc-reports", response_class=HTMLResponse)
 def qc_reports_page() -> HTMLResponse:
-    """Return the page where a signed-in user lists QC reports for a chosen grant."""
+    """Return the page that lists QC reports under a chosen authorization."""
     return _page_response(_LIST_PAGE)
 
 

@@ -2,18 +2,17 @@
 // the reference data it used. Counts link to the findings they count while the report
 // keeps its findings.
 
-import {html, mountPage, useJson} from "./page.mjs";
+import {formatTime, NOT_RECORDED} from "../common/format.mjs";
+import {html, mountPage, useJson} from "../common/page.mjs";
 import {
   countsScopeNote,
   findingsLink,
   findingsNote,
   formatCount,
-  formatTime,
   goRuleId,
   isReportId,
   issueTypeRows,
   noReportSentence,
-  NOT_RECORDED,
   percentWithIssues,
   reportIdFromPath,
   reportSentence,
@@ -230,14 +229,13 @@ function ReferenceData({summary}) {
       </section>`)}`;
 }
 
-function Report({grant, grantId, onSignedOut, onGrantRejected}) {
+function Report({grant, grantId, onOutcome}) {
   const result = useJson(
     [
       `/reports/annotation-qc/${encodeURIComponent(reportId)}`,
       "/reports/annotation-qc/issue-types",
     ],
-    grantId,
-    {onSignedOut, onGrantRejected},
+    {grantId, onOutcome},
   );
 
   if (result.state === "loading") {
@@ -273,4 +271,4 @@ function NoReport() {
   return html`<p class="error" role="alert">${noReportSentence(reportId)}</p>`;
 }
 
-mountPage(isReportId(reportId) ? Report : NoReport, {title: "QC report"});
+mountPage(isReportId(reportId) ? Report : NoReport, {title: "QC report", grantChoice: true});

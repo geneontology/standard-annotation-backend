@@ -1,0 +1,103 @@
+/* What only the API tokens page needs. The shared look is in common/base.css. */
+
+/* The form is narrower than the page, so its fields don't stretch across a wide
+   window. */
+.token-form {
+  max-width: 36rem;
+}
+
+.field,
+fieldset {
+  margin: 0 0 1.25rem;
+}
+
+/* Each field's label sits on its own line, above the field. */
+.field > label,
+legend {
+  display: block;
+  margin-bottom: 0.35rem;
+  padding: 0;
+  font-weight: 700;
+}
+
+.field > input,
+.field > select {
+  width: 100%;
+}
+
+/* The expiration choices sit side by side and wrap on a narrow window. */
+fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  padding: 0;
+  border: 0;
+}
+
+.hint {
+  margin: 0.3rem 0 0;
+  color: #526170;
+  font-size: 0.9rem;
+}
+
+/* A button that reads as a link, such as "Learn more about authorizations" or a
+   token's "Revoke". */
+.link-button,
+.link-button:not(:disabled):hover {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  text-decoration: none;
+}
+
+.link-button:not(:disabled):hover {
+  color: var(--link-dark);
+  text-decoration: underline;
+}
+
+.link-button.danger,
+.link-button.danger:not(:disabled):hover {
+  color: var(--danger);
+}
+
+/* The history's heading and its Refresh button share a line. */
+.history-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 1rem;
+}
+
+dialog {
+  width: min(36rem, calc(100% - 2rem));
+  padding: 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+  color: var(--text);
+}
+
+dialog::backdrop {
+  background: rgb(23 33 43 / 55%);
+}
+
+dialog > h2 {
+  margin-top: 0;
+}
+
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+}
+
+/* The new token's secret wraps anywhere, so all of it shows without scrolling. */
+pre {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: 1rem;
+  border-radius: 0.25rem;
+  background: #edf3f8;
+}

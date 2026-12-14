@@ -82,7 +82,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="Standard Annotation Backend",
-    description="- [Token Management](/token-management)\n- [QC Reports](/qc-reports)",
+    description="- [API tokens](/token-management)\n- [QC reports](/qc-reports)",
     openapi_tags=[
         {
             "name": "annotations",

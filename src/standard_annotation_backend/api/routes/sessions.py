@@ -16,7 +16,7 @@ from standard_annotation_backend.api.csrf import (
     CSRF_OPENAPI,
     SESSION_COOKIE,
     CsrfValidationError,
-    require_session_csrf,
+    require_csrf_if_session_cookie,
     session_csrf_token,
 )
 from standard_annotation_backend.api.dependencies import (
@@ -260,7 +260,7 @@ def read_session(
 @router.delete(
     "/auth/session",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(require_session_csrf)],
+    dependencies=[Depends(require_csrf_if_session_cookie)],
     responses=error_responses(
         CsrfValidationError,
         CredentialPersistenceError,
@@ -271,7 +271,9 @@ def read_session(
     description=(
         "End the browser session and clear its cookie. The session cannot be used "
         "again, even by a client that kept the cookie. Signing out a session that "
-        "already expired or was revoked also succeeds and clears the cookie."
+        "already expired or was revoked also succeeds and clears the cookie, as "
+        "long as the request sends the session's CSRF value. A request with no "
+        "session cookie also succeeds and needs no CSRF value."
     ),
 )
 def sign_out(
@@ -281,7 +283,9 @@ def sign_out(
 ) -> Response:
     """Revoke the browser's session, if it is still current, and clear its cookie.
 
-    The CSRF value is checked first. A session that already ended needs it too.
+    The CSRF value is checked first when the request carries a session cookie. A
+    session that already ended needs it too. A request with no session cookie
+    succeeds without it, because there is no session to protect.
     """
     service.sign_out(raw_session)
     response = Response(status_code=status.HTTP_204_NO_CONTENT)

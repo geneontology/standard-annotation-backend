@@ -134,17 +134,17 @@ http://localhost:8000/auth/github/callback
 
 Set its client ID and secret in `.env` as `SABE_GITHUB_OAUTH_CLIENT_ID` and
 `SABE_GITHUB_OAUTH_CLIENT_SECRET`. After refreshing authorization and starting SABE,
-open <http://localhost:8000/token-management> and sign in with an authorized GitHub
-account.
+open the API tokens page at <http://localhost:8000/token-management> and sign in with an
+authorized GitHub account.
 
-The page creates tokens for one of the signed-in user's current authorization contexts,
-lists token metadata, and revokes existing tokens. A newly created bearer token is shown
-only once, so copy it to secure storage before closing the confirmation.
+The page creates tokens for one of the signed-in user's current authorizations, lists
+token metadata, and revokes existing tokens. A newly created bearer token is shown only
+once, so copy it to secure storage before closing the confirmation.
 
 ## View QC reports
 
 Open <http://localhost:8000/qc-reports> and sign in with GitHub. If you hold more than
-one grant, choose the one to read reports with. There are three pages.
+one authorization, choose the one to read reports with. There are three pages.
 
 - `/qc-reports` lists the reports, newest first.
 - `/qc-reports/{report_id}` shows one report's counts by group and by issue type, and

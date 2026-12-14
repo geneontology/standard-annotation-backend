@@ -1,0 +1,250 @@
+/* A plain document style that every SABE page shares. A page's own stylesheet loads
+   after this one and holds only what that page needs. */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+:root {
+  color-scheme: light;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  line-height: 1.5;
+  --page: #ffffff;
+  --text: #17212b;
+  --muted-line: #d5dde4;
+  --line: #8998a7;
+  /* Links aren't underlined until hovered, so this blue keeps at least 3:1 contrast
+     with --text inside a sentence and 4.5:1 with --page. */
+  --link: #1a6fbf;
+  --link-dark: #0c467c;
+  --danger: #a52a2a;
+  --danger-dark: #7d1f1f;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+}
+
+/* The page's container holds the header and the main content, so they line up. */
+#page {
+  width: min(84rem, calc(100% - 2rem));
+  margin: 0 auto 4rem;
+}
+
+a {
+  color: var(--link);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--link-dark);
+  text-decoration: underline;
+}
+
+p {
+  margin: 0.75rem 0;
+}
+
+h1 {
+  margin: 1.5rem 0 1rem;
+  font-size: 1.75rem;
+  line-height: 1.25;
+}
+
+h2 {
+  margin: 2rem 0 0.75rem;
+  font-size: 1.3rem;
+  line-height: 1.3;
+}
+
+/* The header puts the site name and the navigation on the left and the account on the
+   right. On a narrow window they wrap onto separate lines. */
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  font-size: 0.875rem;
+  gap: 0.25rem 2rem;
+  padding-block: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.page-header p {
+  margin: 0.25rem 0;
+}
+
+.site-name {
+  font-size: 1.125rem;
+  font-weight: 500;
+}
+
+/* The links are spaced apart, with nothing drawn between them. */
+.page-header nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+}
+
+/* The link to the section the reader is in is bold. */
+.page-header nav a[aria-current] {
+  font-weight: 700;
+}
+
+.account {
+  margin-left: auto;
+  text-align: right;
+}
+
+/* The header has little room, so its Sign out button is smaller than other buttons. */
+.account button {
+  margin-left: 0.5rem;
+  padding: 0.15rem 0.6rem;
+}
+
+.button,
+button {
+  display: inline-block;
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--link);
+  border-radius: 0.25rem;
+  background: var(--link);
+  color: white;
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:not(:disabled):hover,
+button:not(:disabled):hover {
+  border-color: var(--link-dark);
+  background: var(--link-dark);
+  color: white;
+  text-decoration: none;
+}
+
+.secondary {
+  border-color: var(--line);
+  background: white;
+  color: var(--text);
+}
+
+.secondary:not(:disabled):hover {
+  border-color: var(--line);
+  background: var(--muted-line);
+  color: var(--text);
+}
+
+/* A button that removes or ends something, such as revoking a token. */
+.danger {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: white;
+}
+
+.danger:not(:disabled):hover {
+  border-color: var(--danger-dark);
+  background: var(--danger-dark);
+  color: white;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 3px solid #f2b705;
+  outline-offset: 2px;
+}
+
+/* Text fields look like the menus. Check boxes and radio buttons keep the browser's
+   own look. */
+input:not([type="checkbox"], [type="radio"]),
+select {
+  padding: 0.2rem 0.4rem;
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+  background: white;
+  color: var(--text);
+  font: inherit;
+}
+
+/* A field inside its label stands a little apart from the label's text. */
+label > input:not([type="checkbox"], [type="radio"]),
+label > select {
+  margin-left: 0.5rem;
+}
+
+table {
+  width: 100%;
+  margin: 1rem 0;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.4rem 1rem 0.4rem 0;
+  border-bottom: 1px solid var(--muted-line);
+  text-align: left;
+  vertical-align: top;
+}
+
+thead th {
+  border-bottom: 1px solid var(--line);
+}
+
+/* Row headers name something, such as a group or a source, and read as ordinary text. */
+tbody th {
+  font-weight: 400;
+}
+
+/* A wide table scrolls sideways rather than squeezing its text. */
+.table-scroll {
+  overflow-x: auto;
+}
+
+dt {
+  font-weight: 700;
+}
+
+dd {
+  margin: 0 0 0.5rem 1.5rem;
+}
+
+dd table {
+  margin: 0.25rem 0 1rem;
+}
+
+/* Identifiers, dates, and other single values stay on one line. */
+.nowrap {
+  white-space: nowrap;
+}
+
+.error {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+/* Text for screen readers only. See: https://www.a11y-collective.com/blog/visually-hidden/ */
+.visually-hidden {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* An element marked hidden stays hidden, whatever display a rule above gives it. */
+[hidden] {
+  display: none !important;
+}

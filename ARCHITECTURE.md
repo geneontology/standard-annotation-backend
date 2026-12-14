@@ -615,11 +615,15 @@ purpose-built SABE interface or protected administrative API.
 SABE's own pages read the API with a browser session instead of a token. Signing in
 with GitHub creates a session that lasts 24 hours. Using the session does not extend
 it. A session can make `GET` requests to the data routes. Each request reads under the
-grant named by its `SABE-Grant` header. A user who holds only one grant may leave the
-header out. Writes still need a bearer token. Token management needs a sign-in from the
-last 15 minutes. As a result, a user with an older session signs in again before
-managing tokens. An authorization refresh that removes a user revokes all of their
-sessions.
+authorization named by its `SABE-Grant` header. A user who holds only one authorization
+may leave the header out. Writes still need a bearer token. Token management needs a
+sign-in from the last 15 minutes. As a result, a user with an older session signs in
+again before managing tokens. An authorization refresh that removes a user revokes all
+of their sessions.
+
+SABE's pages share the code in `static/common/`. Each page passes its own content to
+`mountPage`. `mountPage` adds the header, the navigation, sign-in, sign-out, and the
+choice of authorization.
 
 ### Authorization Model
 
@@ -674,8 +678,8 @@ group
   to that group.
 
 global
-  Applies regardless of annotation owning group. A global grant does not name a
-  group. This supports users who can edit or administer annotations across
+  Applies regardless of annotation owning group. A global authorization does not
+  name a group. This supports users who can edit or administer annotations across
   groups.
 ```
 
@@ -790,16 +794,15 @@ Runtime authorization decisions should use local database tables containing norm
 users, groups, role/scope assignments, and token metadata. On each request, SABE should
 resolve the bearer token, load the token owner and optional restricted group, and then
 evaluate two things: the token's selected authorization context and the user's current
-SABE authorization grants. The token defines the maximum role/scope/group context for
-the request. The current authorization grants confirm that the user is still allowed to
-use that context. If the matching authorization entry has been removed from local
-database tables, SABE should reject the request even if the token has not been revoked
-yet.
+SABE authorizations. The token defines the maximum role/scope/group context for the
+request. The current authorizations confirm that the user is still allowed to use that
+context. If the matching authorization entry has been removed from local database
+tables, SABE should reject the request even if the token has not been revoked yet.
 
 If a group restriction is present on the token, the target annotation must belong to
 that group, and newly created annotations must use that group as their owning group. An
 unrestricted token imposes no additional group limit, so a token created from an
-`edit/global` or `admin/global` entry can use that grant across groups.
+`edit/global` or `admin/global` entry can use that authorization across groups.
 
 For example, the `curatorB` example above has two SABE authorization entries. The token
 management interface would offer two token options: an `edit/group` token for
@@ -818,8 +821,8 @@ administrative changes. The only initial exception is replacement of a group's
 annotations by a GPAD refresh or cutover, which permanently removes the
 annotation-specific audit events of the replaced annotations and change sets while
 retaining job-level audit events and import reports. Audit events for user requests
-record the user and the grant they acted under. They do not record which token or
-session made the request. If a credential leaks or is misused, revoke all of that
+record the user and the authorization they acted under. They do not record which token
+or session made the request. If a credential leaks or is misused, revoke all of that
 user's tokens.
 
 Failed authentication and authorization attempts should be handled through application
@@ -920,8 +923,8 @@ global-admin API request, or the `just refresh` CLI. All three reuse an unfinish
 for the same source instead of creating another. The [refresh infrastructure
 guide](docs/refresh-infrastructure.md) shows how these pieces fit together in the code.
 
-**Authorization.** The go-site `users.yaml` replaces SABE's users and grants as
-described under Authorization Model.
+**Authorization.** The go-site `users.yaml` replaces SABE's users and their
+authorizations as described under Authorization Model.
 
 **GO Rule data.** The `rules` entry names the go-site repository and ref. Each refresh
 resolves the ref to one commit, reads the six metadata files GO Rules use
@@ -1288,6 +1291,7 @@ SABE in more ways later.
 - Clients on other sites could sign users in through SABE. That would make SABE an
   OAuth server.
 
-In each case, a frontend would handle sign-in, grant choice, and which actions to show.
-SABE would still enforce every permission, ownership rule, and audit record on the
-backend. It would use the same role, scope, and group model as bearer tokens.
+In each case, a frontend would handle sign-in, the choice of authorization, and which
+actions to show. SABE would still enforce every permission, ownership rule, and audit
+record on the backend. It would use the same role, scope, and group model as bearer
+tokens.

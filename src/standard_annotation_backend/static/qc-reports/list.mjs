@@ -1,10 +1,10 @@
 // The report list page: QC reports newest first, one API page of them at a time.
 
-import {html, mountPage, useJson} from "./page.mjs";
+import {formatTime} from "../common/format.mjs";
+import {html, mountPage, useJson} from "../common/page.mjs";
 import {
-  findingsAvailabilityText, formatTime, reportListUrl, reportUrl, withQuery,
+  findingsAvailabilityText, reportListUrl, reportScope, reportUrl, withQuery,
 } from "./format.mjs";
-import {reportScope} from "./session.mjs";
 
 function ReportTable({reports}) {
   return html`
@@ -44,13 +44,9 @@ function Paging({cursor, nextCursor}) {
     </p>`;
 }
 
-function ReportList({grantId, onSignedOut, onGrantRejected}) {
+function ReportList({grantId, onOutcome}) {
   const cursor = new URLSearchParams(location.search).get("cursor") || null;
-  const result = useJson(
-    [withQuery("/reports/annotation-qc", {cursor})],
-    grantId,
-    {onSignedOut, onGrantRejected},
-  );
+  const result = useJson([withQuery("/reports/annotation-qc", {cursor})], {grantId, onOutcome});
 
   if (result.state === "loading") {
     return html`<p>Loading reports…</p>`;
@@ -66,4 +62,4 @@ function ReportList({grantId, onSignedOut, onGrantRejected}) {
     <${Paging} cursor=${cursor} nextCursor=${page.next_cursor} />`;
 }
 
-mountPage(ReportList, {title: "QC reports"});
+mountPage(ReportList, {title: "QC reports", grantChoice: true});

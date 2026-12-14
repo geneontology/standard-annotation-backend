@@ -2,8 +2,7 @@
 // imports nothing so that Node can test it. See
 // tests/javascript/qc_reports_format.test.mjs.
 
-/** The text these pages show for a value that a report or annotation lacks. */
-export const NOT_RECORDED = "Not recorded";
+import {NOT_RECORDED} from "../common/format.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -89,28 +88,31 @@ export function findingsAvailabilityText(available) {
   return available ? "Available" : "No longer kept";
 }
 
-/**
- * Show a time from the API to the minute in UTC, such as "2026-12-08 00:43 UTC".
- *
- * Every reader sees the same text, whatever their own time zone. A missing value,
- * null or undefined, reads `NOT_RECORDED`. Any other value that is not a time is
- * returned unchanged, so the page still shows what the API sent.
- */
-export function formatTime(value) {
-  if (isMissing(value)) {
-    return NOT_RECORDED;
-  }
-  const time = new Date(value);
-  if (Number.isNaN(time.getTime())) {
-    return value;
-  }
-  const iso = time.toISOString();
-  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+/** Describe which groups a report covers. */
+export function reportScope(report) {
+  return report.owning_group_id ?? "All groups";
 }
 
 /** Show a count according to the user's locale. */
 export function formatCount(count) {
   return count.toLocaleString();
+}
+
+/**
+ * Describe how many annotations a findings page's filters match, in plain words.
+ *
+ * Returns the formatted count and the words that follow it, such as "annotations with
+ * issues". Returns null when `total` is 0, null, or undefined, so that a page shows no
+ * totals line when there is nothing to count.
+ */
+export function findingsTotal(total) {
+  if (!total) {
+    return null;
+  }
+  return {
+    count: formatCount(total),
+    words: total === 1 ? "annotation with issues" : "annotations with issues",
+  };
 }
 
 /**
@@ -534,26 +536,37 @@ function extensionText(extension) {
   return `${valueText(extension.extension_relation)}(${valueText(extension.extension_term)})`;
 }
 
-/** Show an optional list, which reads as empty when the annotation has none. */
-function optionalListText(values, itemText) {
-  if (isMissing(values)) {
-    return "";
+/** List a value's entries as text, one per value. A value that is not a list has one. */
+function listEntries(values, itemText = valueText) {
+  if (!Array.isArray(values)) {
+    return [valueText(values)];
   }
-  return listText(values, itemText);
+  return values.map((value) => itemText(value));
+}
+
+/** List an optional list's entries, which is empty when the annotation has none. */
+function optionalListEntries(values, itemText) {
+  if (isMissing(values)) {
+    return [];
+  }
+  return listEntries(values, itemText);
 }
 
 /**
- * Show an annotation as the nine text cells of a findings table row, or return null
- * when the annotation no longer exists.
+ * Show an annotation as the nine cells of a findings table row, or return null when
+ * the annotation no longer exists.
  *
  * The cells are Subject, Relation, Term, Evidence, References, With/from,
- * Extensions, Date, and Assigned by. A negated relation starts with "NOT". Lists are
- * separated by commas, and each extension reads `relation(term)`.
+ * Extensions, Date, and Assigned by. A negated relation starts with "NOT". References,
+ * With/from, and Extensions are lists of text, with one entry per value, so that the
+ * page can show each on its own line. Each extension reads `relation(term)`. The other
+ * cells are text.
  *
  * The annotation is the data as it was checked. A finding with structural issues
  * can hold data that does not follow the Standard Annotation schema, so every cell
- * shows whatever value is there. A missing required value reads `NOT_RECORDED`. An
- * annotation without with/from values or extensions has empty cells for them.
+ * shows whatever value is there. A missing required value reads `NOT_RECORDED`. A
+ * value that is not a list becomes a list of one entry. An annotation without
+ * with/from values or extensions has empty lists for them.
  */
 export function annotationCells(annotation) {
   if (isMissing(annotation)) {
@@ -566,9 +579,9 @@ export function annotationCells(annotation) {
     negated ? `NOT ${relation}` : relation,
     valueText(annotation.ontology_class_id),
     valueText(annotation.evidence_type),
-    listText(annotation.references),
-    optionalListText(annotation.with_or_from),
-    optionalListText(annotation.annotation_extensions, extensionText),
+    listEntries(annotation.references),
+    optionalListEntries(annotation.with_or_from),
+    optionalListEntries(annotation.annotation_extensions, extensionText),
     valueText(annotation.annotation_date),
     valueText(annotation.assigned_by),
   ];

@@ -1,4 +1,4 @@
-"""Helpers that read a served page's scripts, the outside code it loads, and its policy.
+"""Helpers that read a served page's scripts, stylesheets, outside code, and policy.
 
 SABE generates each page's third-party markup and Content Security Policy from its
 registry of outside files. These helpers read the served page with the standard
@@ -172,6 +172,25 @@ def external_resources(html: str) -> list[ExternalResource]:
         if url.startswith(("http://", "https://"))
     )
     return found
+
+
+def stylesheet_sources(html: str) -> list[str]:
+    """Return the `href` of each `<link rel="stylesheet">` element.
+
+    Args:
+        html: HTML document text.
+
+    Returns:
+        The stylesheet URLs, in document order.
+    """
+    parser = _ResourceParser()
+    parser.feed(html)
+    parser.close()
+    return [
+        url
+        for directive, url, _attributes in parser.elements
+        if directive == "style-src"
+    ]
 
 
 def policy_sources(policy: str, directive: str) -> list[str]:

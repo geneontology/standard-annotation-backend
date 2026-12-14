@@ -122,12 +122,13 @@ created. Cutovers use a separate entry point, `RefreshStartService.start_cutover
 the `POST /admin/annotation-cutovers` route calls. The schedule and CLI never start
 cutovers.
 
-A new database has no users or grants, so nobody can sign in to call the admin API
-until authorization is loaded. Run `python -m standard_annotation_backend.cli.refresh
-authorization --if-never-loaded` for that: it refreshes authorization only when no
-authorization refresh has ever been applied, and otherwise prints that it is already
-loaded and exits without fetching anything, so a deploy can run it every time
-without depending on GitHub after the first deploy. A failed refresh exits nonzero.
+A new database has no users or authorizations, so nobody can sign in to call the admin
+API until authorization is loaded. Run `python -m
+standard_annotation_backend.cli.refresh authorization --if-never-loaded` for that. It
+refreshes authorization only when no authorization refresh has ever been applied.
+Otherwise it prints that authorization is already loaded and exits without fetching
+anything. As a result, a deploy can run it every time without depending on GitHub after
+the first deploy. A failed refresh exits nonzero.
 
 ```mermaid
 sequenceDiagram
@@ -254,7 +255,7 @@ of `apply`.
 | Step | Authorization (`AuthorizationRefreshService`) | Rules (`RulesRefreshService`) | Ontology (`OntologyRefreshService`) | Entity (`EntityRefreshService`) | Annotation (`AnnotationRefreshService`) |
 |---|---|---|---|---|---|
 | unchanged check (inside `apply`) | latest `authorization_refresh` row has the same content (type, locator, checksum) and reader version | active `rules` snapshot has the same content and reader version | active `ontology` snapshot has the same content and reader version, and the same prefixes and closure predicates | active `entity` snapshot of the source has the same content and reader version, its rows were checked with the installed schema package version, and it rejected no row as a collision | ordinary refreshes only (a cutover never skips): the group is `gpad_imported`, its last import has the same checksum and schema package version, and the group has no local changes |
-| `apply` | decode UTF-8, validate `users.yaml`, replace users and grants | unpack, decode, and validate the six files, store and activate a snapshot | parse OBO, store and activate a snapshot, queue term replacement | decode, read GPI rows (rejecting invalid and repeated ones), store a snapshot, reject rows whose identifier another source's active catalog lists (under the entity activation lock), activate | refuse a SABE-managed group, decode, parse GPAD, stage, publish (replacing the group's annotations), queue term replacement |
+| `apply` | decode UTF-8, validate `users.yaml`, replace users and authorizations | unpack, decode, and validate the six files, store and activate a snapshot | parse OBO, store and activate a snapshot, queue term replacement | decode, read GPI rows (rejecting invalid and repeated ones), store a snapshot, reject rows whose identifier another source's active catalog lists (under the entity activation lock), activate | refuse a SABE-managed group, decode, parse GPAD, stage, publish (replacing the group's annotations), queue term replacement |
 | then | — | prune rules snapshots | prune ontology snapshots | prune entity snapshots | — |
 | Tables written | `sabe_user`, `sabe_group`, `authorization_assignment`, `authorization_refresh` | `reference_snapshot`, `rules_snapshot_detail`, `rule_data`, `retracted_publication` | `reference_snapshot`, `ontology_snapshot_detail`, `ontology_term`, `ontology_alt_id`, `ontology_closure` | `reference_snapshot`, `entity_snapshot_detail`, `entity_record` | `annotation_import`, `group_annotation_management`, and the group's annotation rows, staged first in temporary tables dropped at the end of the job's transaction |
 | Audit action | `authorization.refreshed` | `rules.refreshed` | `ontology.refreshed` (`ontology.retired` at refresh-all start) | `entity.refreshed` (`entity.retired` at refresh-all start) | `annotation_refresh.published` or `annotation_cutover.published` |
@@ -269,8 +270,9 @@ source keeps none. Snapshot rows stay as provenance after their data is deleted.
 Some details that matter when debugging:
 
 - **Authorization.** The service compares the document with the most recent
-  refresh and replaces users and grants only when it differs. Refreshes never
-  overlap, because at most one authorization refresh job is unfinished at a time.
+  refresh and replaces users and their authorizations only when it differs.
+  Refreshes never overlap, because at most one authorization refresh job is
+  unfinished at a time.
 - **Rules.** One commit's six files make one snapshot, so a snapshot never mixes
   revisions. `apply` validates all six before it stores anything, and failure
   details locate each issue by file path. The unchanged check compares the files,

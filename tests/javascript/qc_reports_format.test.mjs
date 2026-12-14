@@ -12,9 +12,9 @@ import {
   findingsLink,
   findingsNote,
   findingsPaging,
+  findingsTotal,
   findingsUrl,
   formatCount,
-  formatTime,
   goRuleId,
   groupChoices,
   isReportId,
@@ -26,6 +26,7 @@ import {
   reportErrorText,
   reportIdFromPath,
   reportListUrl,
+  reportScope,
   reportSentence,
   reportUrl,
   withQuery,
@@ -65,18 +66,9 @@ test("findings availability reads as plain words", () => {
   assert.equal(findingsAvailabilityText(false), "No longer kept");
 });
 
-test("times are shown to the minute in UTC, and say so", () => {
-  assert.equal(formatTime("2026-12-08T00:43:12.345678Z"), "2026-12-08 00:43 UTC");
-  assert.equal(formatTime("2026-12-07T17:43:59-07:00"), "2026-12-08 00:43 UTC");
-});
-
-test("a time that cannot be read is shown as the API sent it", () => {
-  assert.equal(formatTime("not a time"), "not a time");
-});
-
-test("a missing time reads as not recorded, never as the start of 1970", () => {
-  assert.equal(formatTime(null), "Not recorded");
-  assert.equal(formatTime(undefined), "Not recorded");
+test("a report's scope names its group, or all groups", () => {
+  assert.equal(reportScope({owning_group_id: null}), "All groups");
+  assert.equal(reportScope({owning_group_id: "MGI"}), "MGI");
 });
 
 test("share with issues is a whole percent and never divides by zero", () => {
@@ -476,7 +468,7 @@ test("issues of unlisted types show their message, and list indexes are skipped"
   assert.equal(fieldName(["annotation"]), null);
 });
 
-test("annotation cells read as plain text, and a missing annotation has none", () => {
+test("annotation cells read as plain text with one entry per list value, and a missing annotation has none", () => {
   assert.equal(annotationCells(null), null);
   assert.deepEqual(annotationCells({
     db_object_id: "ZFIN:ZDB-GENE-1",
@@ -492,8 +484,8 @@ test("annotation cells read as plain text, and a missing annotation has none", (
     }],
     annotation_date: "2026-04-16",
     assigned_by: "ZFIN",
-  }), ["ZFIN:ZDB-GENE-1", "NOT RO:0002327", "GO:0005515", "ECO:0000314", "PMID:1, DOI:2", "",
-    "BFO:0000066(CL:0000540)", "2026-04-16", "ZFIN"]);
+  }), ["ZFIN:ZDB-GENE-1", "NOT RO:0002327", "GO:0005515", "ECO:0000314", ["PMID:1", "DOI:2"], [],
+    ["BFO:0000066(CL:0000540)"], "2026-04-16", "ZFIN"]);
 });
 
 test("details name a primary ID, and details of an unlisted shape show their keys and values", () => {
@@ -546,8 +538,8 @@ test("annotation data that fails the schema still reads as text", () => {
     with_or_from: null,
     annotation_extensions: [{extension_term: "CL:1"}],
     annotation_date: 20260416,
-  }), ["Not recorded", "RO:0002327", "Not recorded", "Not recorded", "PMID:1", "",
-    "Not recorded(CL:1)", "20260416", "Not recorded"]);
+  }), ["Not recorded", "RO:0002327", "Not recorded", "Not recorded", ["PMID:1"], [],
+    ["Not recorded(CL:1)"], "20260416", "Not recorded"]);
   assert.deepEqual(annotationCells({
     references: [],
     negation: true
@@ -583,4 +575,11 @@ test("filters offer issue types the issue-type list doesn't name, titled by thei
     },
     {issueType: "older_type", title: "older_type", link: null, listed: false},
   ]);
+});
+
+test("the findings total counts matching annotations in plain words, and is left out when there are none", () => {
+  assert.deepEqual(findingsTotal(44603), {count: "44,603", words: "annotations with issues"});
+  assert.deepEqual(findingsTotal(1), {count: "1", words: "annotation with issues"});
+  assert.equal(findingsTotal(0), null);
+  assert.equal(findingsTotal(null), null);
 });

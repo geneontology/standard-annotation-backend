@@ -28,13 +28,14 @@ from standard_annotation_backend.api.third_party import (
 _SRI = re.compile(r"^sha256-[A-Za-z0-9+/]{43}=$")
 
 
-# Each QC report page declares the same modules. The paths include a malformed report
-# ID, whose page is served like any other.
-_QC_REPORT_PAGES = (
+# Each page written with Preact declares the same modules. The paths include a
+# malformed report ID, whose page is served like any other.
+_PREACT_PAGES = (
     "/qc-reports",
     "/qc-reports/1b2a2c7e-0000-0000-0000-000000000000",
     "/qc-reports/not-a-uuid",
     "/qc-reports/not-a-uuid/findings",
+    "/token-management",
 )
 
 DECLARED: dict[str, tuple[tuple[CdnFile, ...], set[str], set[str]]] = {
@@ -49,7 +50,7 @@ DECLARED: dict[str, tuple[tuple[CdnFile, ...], set[str], set[str]]] = {
             {PREACT.source, HTM.source},
             set(),
         )
-        for path in _QC_REPORT_PAGES
+        for path in _PREACT_PAGES
     },
 }
 
@@ -109,8 +110,10 @@ def test_policies_allow_exactly_the_declared_packages_and_inline_scripts(
     }
 
 
-@pytest.mark.parametrize("path", _QC_REPORT_PAGES)
-def test_each_qc_page_maps_preact_to_one_copy(client: TestClient, path: str) -> None:
+@pytest.mark.parametrize("path", _PREACT_PAGES)
+def test_each_preact_page_maps_preact_to_one_copy(
+    client: TestClient, path: str
+) -> None:
     """`preact/hooks` imports bare `preact`, which resolves to the page's own copy."""
     page = client.get(path)
     [import_map] = inline_scripts(page.text)
