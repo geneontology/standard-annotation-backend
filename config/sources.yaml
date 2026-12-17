@@ -172,10 +172,18 @@ annotations:
     type: https
     group: http://informatics.jax.org
     url: https://skyhook.geneontology.io/2026-12-stopgap-editorial-gpad/noctua_mgi.gpad.gz
+  sgd:
+    type: https
+    group: http://www.yeastgenome.org
+    url: https://skyhook.geneontology.io/2026-12-stopgap-editorial-gpad/noctua_sgd.gpad.gz
   wormbase:
     type: https
     group: http://www.wormbase.org
     url: https://skyhook.geneontology.io/2026-12-stopgap-editorial-gpad/noctua_wb.gpad.gz
+  xenbase:
+    type: https
+    group: http://www.xenbase.org
+    url: https://skyhook.geneontology.io/2026-12-stopgap-editorial-gpad/noctua_xenbase.gpad.gz
   zfin:
     type: https
     group: http://zfin.org
