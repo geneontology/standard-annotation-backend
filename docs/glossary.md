@@ -253,6 +253,12 @@ GitHub. It reads the API under one of the user's authorizations, named by the
 `SABE-Grant` header. It cannot write. See
 [API Authentication](../ARCHITECTURE.md#api-authentication).
 
+**Recorded GitHub account.** The numeric ID of the only GitHub account that may sign in
+with a user's login. SABE records it at the login's first sign-in and refuses sign-ins
+from any other account. An authorization refresh that removes the user forgets it.
+After the user is added back, the next sign-in records a new one. See
+[API Authentication](../ARCHITECTURE.md#api-authentication).
+
 **Actor.** The identity recorded as having performed an action: a user, or a process
 such as `scheduler` or `cli`.
 

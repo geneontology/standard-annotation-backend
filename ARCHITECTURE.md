@@ -226,7 +226,8 @@ ontology_closure
   object is the broader queried term
 
 user
-  normalized identities, including GitHub login and optional profile metadata
+  normalized identities, including GitHub login, the GitHub account ID recorded at
+  first sign-in, and optional profile metadata
 
 group                                                                                                                                                      
   normalized group identifiers referenced by SABE authorization and annotation
@@ -620,6 +621,15 @@ may leave the header out. Writes still need a bearer token. Token management nee
 sign-in from the last 15 minutes. As a result, a user with an older session signs in
 again before managing tokens. An authorization refresh that removes a user revokes all
 of their sessions.
+
+GitHub can give a login to a new account after its owner renames or deletes their
+account. So SABE records the numeric ID of the first GitHub account that signs in with
+each login. A later sign-in from a different account is refused with
+`github_identity_changed`. SABE logs a warning that names the login and both account
+IDs. When `users.yaml` follows a rename, the new login signs in normally. An
+authorization refresh that removes a user forgets their recorded account. To let a
+different account use a login, remove the login from `users.yaml` and refresh. Then add
+it back and refresh again.
 
 SABE's pages share the code in `static/common/`. Each page passes its own content to
 `mountPage`. `mountPage` adds the header, the navigation, sign-in, sign-out, and the

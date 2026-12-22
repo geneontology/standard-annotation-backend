@@ -1,5 +1,6 @@
 """Sign browsers in with GitHub, authenticate their reads, and sign them out."""
 
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID
@@ -24,6 +25,7 @@ from standard_annotation_backend.domain.sessions import (
     select_grant,
 )
 from standard_annotation_backend.domain.tokens import (
+    GitHubIdentityChangedError,
     OAuthCallbackError,
     OAuthIdentityNotAllowedError,
     OAuthStateError,
@@ -34,6 +36,8 @@ from standard_annotation_backend.persistence.unit_of_work import (
     UnitOfWorkFactory,
     credential_unit_of_work,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +182,11 @@ class BrowserSessionService:
         any code is exchanged or any user is looked up. The current GitHub login
         must belong to an active synchronized user.
 
+        The first sign-in with a login records the GitHub account's numeric ID. A
+        later sign-in from a different account is refused and logged as a warning,
+        because GitHub may have given the login to someone else. The recorded ID
+        commits together with the new session.
+
         Args:
             github: Client used to exchange the code and read the GitHub profile.
             code: Authorization code returned by GitHub, when supplied.
@@ -192,6 +201,8 @@ class BrowserSessionService:
             OAuthStateError: If the callback is not bound to the initiating browser.
             OAuthCallbackError: If GitHub denied or omitted the authorization code.
             OAuthIdentityNotAllowedError: If the GitHub user is not active in SABE.
+            GitHubIdentityChangedError: If a different GitHub account first signed
+                in with this login.
             OAuthUpstreamError: If GitHub cannot verify the user.
             CredentialPersistenceError: If credential storage fails.
         """
@@ -209,6 +220,23 @@ class BrowserSessionService:
             owner = uow.auth.get_user_by_github_login(identity.github_login)
             if owner is None:
                 raise OAuthIdentityNotAllowedError
+            recorded = uow.auth.record_github_user_id(
+                owner.user_id, identity.github_user_id
+            )
+            if recorded is None:
+                raise OAuthIdentityNotAllowedError
+            if recorded != identity.github_user_id:
+                logger.warning(
+                    "GitHub sign-in refused for an account other than the one "
+                    "recorded: login=%s recorded_github_user_id=%s "
+                    "presented_github_user_id=%s. To let the new account in, remove "
+                    "the login from users.yaml, refresh, add it back, and refresh "
+                    "again.",
+                    identity.github_login,
+                    recorded,
+                    identity.github_user_id,
+                )
+                raise GitHubIdentityChangedError
             raw, digest = generate_secret(BROWSER_SESSION_PREFIX)
             expires_at = now + BROWSER_SESSION_TTL
             uow.auth.create_browser_session(

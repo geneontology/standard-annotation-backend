@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer, joinedload
+from sqlalchemy.orm.attributes import flag_modified
 
 from standard_annotation_backend.domain.errors import UnavailableError
 from standard_annotation_backend.domain.refresh import (
@@ -143,6 +144,11 @@ class AuthRepository:
         GitHub logins are the identity keys supplied by the source document.
         Changing a login creates a new local user and deactivates the old one.
 
+        A user the document removes also loses their recorded GitHub account ID.
+        As a result, an administrator can let a different GitHub account use a
+        login by removing the login, refreshing, then adding it back. A user the
+        document keeps keeps their recorded account ID.
+
         Args:
             users: Complete set of validated GitHub users and active grants.
             provenance: Identifies the exact source document that was fetched.
@@ -209,6 +215,11 @@ class AuthRepository:
         for owner in current_users.values():
             if owner.user_id not in seen_users:
                 owner.is_active = False
+                owner.github_user_id = None
+                # Write the null even when it was null when read. A sign-in may
+                # have recorded an account since, and that row is the one the
+                # update reaches once the sign-in's transaction ends.
+                flag_modified(owner, "github_user_id")
                 owner.updated_at = now
                 ended_session_users.add(owner.user_id)
         if ended_session_users:
@@ -265,6 +276,40 @@ class AuthRepository:
                 SabeUserRecord.is_active,
             )
         )
+
+    def record_github_user_id(self, user_id: UUID, github_user_id: int) -> int | None:
+        """Record a user's first GitHub account ID and return the ID now recorded.
+
+        The ID is stored only when the user has none, so the first account to sign
+        in with a login keeps it. The check and the write are one statement. A
+        concurrent call for the same user waits until the first call's transaction
+        ends. If that transaction committed, the waiting call returns the ID it
+        stored. If it rolled back, as a refused sign-in does, the waiting call
+        records its own ID. Only an active user is updated. That way, a sign-in
+        that races a refresh cannot record an account on a user the refresh just
+        removed.
+
+        Args:
+            user_id: Identifier of the user who is signing in.
+            github_user_id: Numeric ID of the GitHub account that is signing in.
+
+        Returns:
+            The account ID recorded for the user, as this transaction sees it. It
+            differs from `github_user_id` when another account signed in first.
+            `None` when the user is not active.
+        """
+        recorded = self.session.scalar(
+            update(SabeUserRecord)
+            .where(SabeUserRecord.user_id == user_id, SabeUserRecord.is_active)
+            .values(
+                github_user_id=func.coalesce(
+                    SabeUserRecord.github_user_id, github_user_id
+                )
+            )
+            .returning(SabeUserRecord.github_user_id)
+        )
+        self.session.flush()
+        return recorded
 
     def list_active_assignments(
         self, user_id: UUID
