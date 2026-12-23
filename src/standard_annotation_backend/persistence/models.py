@@ -99,13 +99,21 @@ class Base(DeclarativeBase):
 
 
 class SabeUserRecord(Base):
-    """Store a synchronized user identity without OAuth credentials."""
+    """Store a synchronized user identity without OAuth credentials.
+
+    `github_user_id` is the numeric ID of the only GitHub account that may sign in
+    with the login. The first sign-in records it, so it is `None` until then. A
+    refresh that removes the user sets it back to `None`. After the user is added
+    back, the next sign-in records a new one. GitHub can give a login to another
+    account, but never an account ID.
+    """
 
     __tablename__ = "sabe_user"
     __table_args__ = (
         Index(
             "uq_sabe_user_github_login", func.lower(text("github_login")), unique=True
         ),
+        CheckConstraint("github_user_id > 0", name="github_user_id_positive"),
     )
 
     user_id: Mapped[UUID] = mapped_column(
@@ -114,6 +122,7 @@ class SabeUserRecord(Base):
         server_default=func.gen_random_uuid(),
     )
     github_login: Mapped[str] = mapped_column(Text)
+    github_user_id: Mapped[int | None] = mapped_column(BigInteger)
     display_name: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     created_at: Mapped[datetime] = mapped_column(

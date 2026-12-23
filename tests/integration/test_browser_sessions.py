@@ -1,7 +1,8 @@
 """Exercise GitHub sign-in, session routes, and session reads against PostgreSQL."""
 
 import hashlib
-from collections.abc import Iterator
+import logging
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import UUID, uuid4
@@ -24,6 +25,7 @@ from standard_annotation_backend.persistence.repositories.auth import (
     SyncUser,
 )
 from standard_annotation_backend.persistence.unit_of_work import UnitOfWorkFactory
+from standard_annotation_backend.services import browser_session_service
 
 PATH = "/reports/annotation-qc"
 BEARER = "sabe_token_" + "c" * 43
@@ -101,6 +103,26 @@ def reports(unit_of_work_factory: UnitOfWorkFactory) -> dict[str, UUID]:
         ).job_id
         for name, parameters in scopes.items()
     }
+
+
+@pytest.fixture
+def github_account(
+    github_http_responses: list[httpx2.Response | Exception],
+) -> Callable[[int], None]:
+    """Return a function that makes the next sign-in come from one GitHub account.
+
+    The login stays `Curator`. Only the numeric account ID changes.
+    """
+    token, profile = list(github_http_responses)
+    assert isinstance(profile, httpx2.Response)
+
+    def use(account_id: int) -> None:
+        github_http_responses[:] = [
+            token,
+            httpx2.Response(200, json=profile.json() | {"id": account_id}),
+        ]
+
+    return use
 
 
 @pytest.fixture
@@ -239,6 +261,42 @@ def test_sign_in_ignores_a_planted_destination_cookie(
 
     assert response.status_code == status.HTTP_303_SEE_OTHER
     assert response.headers["location"] == "/token-management"
+
+
+def test_a_different_github_account_for_a_recorded_login_is_refused_and_logged(
+    integration_api_client: TestClient,
+    github_account: Callable[[int], None],
+    curator: dict[str, UUID],
+    session_factory: sessionmaker[Session],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A login's first account is recorded, and another account is refused with 403.
+
+    The refusal creates no session and is logged with the login and both account
+    IDs. The recorded account can still sign in afterwards.
+    """
+    # Alembic's logging setup disables loggers that already exist.
+    monkeypatch.setattr(browser_session_service.logger, "disabled", False)
+    github_account(123)
+    assert sign_in(integration_api_client).status_code == status.HTTP_303_SEE_OTHER
+    integration_api_client.cookies.clear()
+
+    github_account(456)
+    with caplog.at_level(logging.WARNING, logger=browser_session_service.__name__):
+        refused = sign_in(integration_api_client)
+
+    assert refused.status_code == status.HTTP_403_FORBIDDEN
+    assert refused.json()["error"]["code"] == "github_identity_changed"
+    assert "sabe_session" not in integration_api_client.cookies
+    with session_factory() as session:
+        assert len(session.scalars(select(BrowserSessionRecord)).all()) == 1
+    assert "login=curator" in caplog.text
+    assert "recorded_github_user_id=123" in caplog.text
+    assert "presented_github_user_id=456" in caplog.text
+
+    github_account(123)
+    assert sign_in(integration_api_client).status_code == status.HTTP_303_SEE_OTHER
 
 
 def test_the_session_route_describes_the_user_grants_and_csrf_value(

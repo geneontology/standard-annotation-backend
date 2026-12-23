@@ -41,6 +41,7 @@ from standard_annotation_backend.domain.sessions import (
     sign_in_destination,
 )
 from standard_annotation_backend.domain.tokens import (
+    GitHubIdentityChangedError,
     OAuthCallbackError,
     OAuthIdentityNotAllowedError,
     OAuthStateError,
@@ -180,6 +181,7 @@ def github_login(
         OAuthStateError,
         OAuthCallbackError,
         OAuthIdentityNotAllowedError,
+        GitHubIdentityChangedError,
         OAuthUpstreamError,
         OAuthConfigurationError,
         CredentialPersistenceError,

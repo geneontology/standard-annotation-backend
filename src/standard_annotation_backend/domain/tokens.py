@@ -52,6 +52,18 @@ class OAuthIdentityNotAllowedError(ForbiddenError):
     message = "GitHub identity is not authorized for token management"
 
 
+class GitHubIdentityChangedError(ForbiddenError):
+    """Refuse a GitHub account other than the one first recorded for its login.
+
+    GitHub can give a login to a new account after its owner renames or deletes
+    theirs. Refusing every account but the first means a reused login cannot
+    inherit its previous owner's access.
+    """
+
+    code = "github_identity_changed"
+    message = "GitHub account differs from the one recorded for this login"
+
+
 class ManagementSessionRequiredError(UnauthenticatedError):
     """Require a browser session signed in within 15 minutes.
 

@@ -1,21 +1,53 @@
 """Verify synchronized authorization and user credential persistence."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from source_provenance import github_provenance
-from sqlalchemy import func, select
+from sqlalchemy import Engine, func, select, text
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session, sessionmaker
+from test_entity_refresh_concurrency import TIMEOUT, wait_for_lock
 
 from standard_annotation_backend.domain.audit import AuditAction, AuditResult
 from standard_annotation_backend.persistence import models
 from standard_annotation_backend.persistence.repositories.auth import (
+    AuthRepository,
     SyncAuthorization,
     SyncUser,
 )
 from standard_annotation_backend.persistence.unit_of_work import UnitOfWorkFactory
+
+CURATOR = SyncUser("curator", "Curator", (SyncAuthorization("edit", "group", "MGI"),))
+
+
+def _replace(
+    unit_of_work_factory: UnitOfWorkFactory, revision: str, *users: SyncUser
+) -> None:
+    """Replace every user and grant with `users`, as an authorization refresh does.
+
+    Args:
+        unit_of_work_factory: Callable that opens the refresh transaction.
+        revision: One character that identifies the source document.
+        users: The complete set of users and grants after the refresh.
+    """
+    with unit_of_work_factory() as uow:
+        uow.auth.replace_authorizations(
+            users=users,
+            provenance=github_provenance(revision * 40, "test/repo"),
+            summary={},
+        )
+        uow.commit()
+
+
+def _curator_id(unit_of_work_factory: UnitOfWorkFactory) -> UUID:
+    """Return the user ID of the active `curator` user."""
+    with unit_of_work_factory() as uow:
+        owner = uow.auth.get_user_by_github_login("curator")
+        assert owner is not None
+        return owner.user_id
 
 
 def _sync(
@@ -304,3 +336,114 @@ def test_re_adding_a_user_revokes_sessions_stored_while_they_were_removed(
 
     with unit_of_work_factory() as uow:
         assert uow.auth.get_active_browser_session("e" * 64, now=now) is None
+
+
+def test_the_first_recorded_github_account_is_kept(
+    unit_of_work_factory: UnitOfWorkFactory,
+) -> None:
+    """A user keeps the first account ID recorded for them, even a large one."""
+    _replace(unit_of_work_factory, "a", CURATOR)
+    user_id = _curator_id(unit_of_work_factory)
+    with unit_of_work_factory() as uow:
+        assert uow.auth.record_github_user_id(user_id, 3_000_000_000) == 3_000_000_000
+        uow.commit()
+
+    with unit_of_work_factory() as uow:
+        assert uow.auth.record_github_user_id(user_id, 456) == 3_000_000_000
+        assert uow.auth.record_github_user_id(user_id, 3_000_000_000) == 3_000_000_000
+
+
+def test_an_inactive_user_records_no_github_account(
+    unit_of_work_factory: UnitOfWorkFactory,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """Recording an account for a user a refresh removed stores nothing."""
+    _replace(unit_of_work_factory, "a", CURATOR)
+    user_id = _curator_id(unit_of_work_factory)
+    _replace(unit_of_work_factory, "b")
+
+    with unit_of_work_factory() as uow:
+        assert uow.auth.record_github_user_id(user_id, 123) is None
+        uow.commit()
+
+    with session_factory() as session:
+        owner = session.get(models.SabeUserRecord, user_id)
+        assert owner is not None
+        assert owner.github_user_id is None
+
+
+def test_a_refresh_keeps_a_recorded_github_account_until_it_removes_the_user(
+    unit_of_work_factory: UnitOfWorkFactory,
+) -> None:
+    """A refresh that keeps a user keeps their account. Removing them forgets it.
+
+    After the user is removed and added back, a different account is recorded.
+    """
+    _replace(unit_of_work_factory, "a", CURATOR)
+    user_id = _curator_id(unit_of_work_factory)
+    with unit_of_work_factory() as uow:
+        uow.auth.record_github_user_id(user_id, 123)
+        uow.commit()
+
+    _replace(
+        unit_of_work_factory,
+        "b",
+        SyncUser("curator", "Curator", (SyncAuthorization("read", "global", None),)),
+    )
+    with unit_of_work_factory() as uow:
+        assert uow.auth.record_github_user_id(user_id, 456) == 123
+
+    _replace(unit_of_work_factory, "c")
+    _replace(unit_of_work_factory, "d", CURATOR)
+    with unit_of_work_factory() as uow:
+        assert uow.auth.record_github_user_id(user_id, 456) == 456
+
+
+def test_concurrent_first_recordings_keep_only_the_first_account(
+    unit_of_work_factory: UnitOfWorkFactory,
+    session_factory: sessionmaker[Session],
+    database_engine: Engine,
+) -> None:
+    """Two first sign-ins at once with different accounts record only one of them.
+
+    The second waits for the first transaction, then sees the account it stored.
+    """
+    _replace(unit_of_work_factory, "a", CURATOR)
+    user_id = _curator_id(unit_of_work_factory)
+    with session_factory() as holder, session_factory() as contender:
+        assert AuthRepository(holder).record_github_user_id(user_id, 111) == 111
+        contender_pid = contender.scalar(text("SELECT pg_backend_pid()"))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(
+                AuthRepository(contender).record_github_user_id, user_id, 222
+            )
+            wait_for_lock(database_engine, contender_pid)
+            holder.commit()
+            assert waiting.result(TIMEOUT) == 111
+
+
+def test_a_refresh_forgets_an_account_recorded_while_it_removes_the_user(
+    unit_of_work_factory: UnitOfWorkFactory,
+    session_factory: sessionmaker[Session],
+    database_engine: Engine,
+) -> None:
+    """A refresh that removes a user forgets an account a sign-in recorded meanwhile.
+
+    The refresh reads the user before the sign-in commits its recording, then waits
+    for the sign-in's transaction before it removes the user.
+    """
+    _replace(unit_of_work_factory, "a", CURATOR)
+    user_id = _curator_id(unit_of_work_factory)
+    with session_factory() as holder:
+        assert AuthRepository(holder).record_github_user_id(user_id, 111) == 111
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            removal = pool.submit(_replace, unit_of_work_factory, "b")
+            wait_for_lock(database_engine)
+            holder.commit()
+            removal.result(TIMEOUT)
+
+    with session_factory() as session:
+        owner = session.get(models.SabeUserRecord, user_id)
+        assert owner is not None
+        assert not owner.is_active
+        assert owner.github_user_id is None

@@ -120,6 +120,18 @@ def test_github_login_is_unique_ignoring_case(
         connection.execute(insert(models.SabeUserRecord), {"github_login": login})
 
 
+@pytest.mark.parametrize("github_user_id", [0, -1])
+def test_github_user_id_must_be_positive(
+    database_engine: Engine, github_user_id: int
+) -> None:
+    """A recorded GitHub account ID is always a real, positive account ID."""
+    with pytest.raises(IntegrityError), database_engine.begin() as connection:
+        connection.execute(
+            insert(models.SabeUserRecord),
+            {"github_login": "curator", "github_user_id": github_user_id},
+        )
+
+
 @pytest.mark.parametrize("scope", ["group", "global"])
 def test_active_authorization_contexts_are_unique(
     database_engine: Engine, scope: str

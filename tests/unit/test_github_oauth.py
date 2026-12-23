@@ -41,10 +41,11 @@ def test_code_exchange_validates_the_authenticated_github_profile(
     token = client.exchange_code("test-oauth-code")
     assert token == "test-github-access-token"
     github_http_responses[0] = httpx2.Response(
-        200, json={"login": "curator", "name": "Test Curator"}
+        200, json={"login": "curator", "id": 123, "name": "Test Curator"}
     )
     identity = client.get_user(token)
     assert identity.github_login == "curator"
+    assert identity.github_user_id == 123
     assert identity.display_name == "Test Curator"
 
 
@@ -76,7 +77,20 @@ def test_upstream_exchange_failures_have_safe_stable_errors(
     assert raised.value.__suppress_context__
 
 
-@pytest.mark.parametrize("payload", [b"{}", b'{"login":""}', b'{"login":true}'])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"{}",
+        b'{"login":""}',
+        b'{"login":true}',
+        b'{"login":"curator"}',
+        b'{"login":"curator","id":0}',
+        b'{"login":"curator","id":-1}',
+        b'{"login":"curator","id":"123"}',
+        b'{"login":"curator","id":true}',
+        b'{"login":"curator","id":1.5}',
+    ],
+)
 def test_github_profile_requires_a_real_identity(
     configured_environment: None,
     github_http_responses: list[httpx2.Response | Exception],

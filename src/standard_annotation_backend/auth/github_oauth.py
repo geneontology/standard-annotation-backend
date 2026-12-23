@@ -49,6 +49,7 @@ class _UserProfile(BaseModel):
         str,
         Field(min_length=1, max_length=39, pattern=r"^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$"),
     ]
+    id: Annotated[int, Field(gt=0)]
     name: str | None = None
 
 
@@ -58,10 +59,13 @@ class GitHubIdentity:
 
     Attributes:
         github_login: Current GitHub login normalized to lowercase.
+        github_user_id: Numeric ID of the GitHub account. Unlike a login, GitHub
+            never gives it to another account.
         display_name: Current GitHub profile name, when present.
     """
 
     github_login: str
+    github_user_id: int
     display_name: str | None
 
 
@@ -160,7 +164,7 @@ class GitHubOAuthClient:
             access_token: Newly exchanged GitHub access token.
 
         Returns:
-            Verified login and optional profile name.
+            Verified login, account ID, and optional profile name.
 
         Raises:
             OAuthUpstreamError: If GitHub fails or returns an invalid profile.
@@ -178,6 +182,10 @@ class GitHubOAuthClient:
             if response.status_code != 200:
                 raise OAuthUpstreamError
             profile = _UserProfile.model_validate(response.json())
-            return GitHubIdentity(profile.login.lower(), profile.name)
+            return GitHubIdentity(
+                github_login=profile.login.lower(),
+                github_user_id=profile.id,
+                display_name=profile.name,
+            )
         except (httpx2.RequestError, ValueError, OAuthUpstreamError):
             raise OAuthUpstreamError from None
